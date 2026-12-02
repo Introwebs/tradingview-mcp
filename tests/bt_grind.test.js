@@ -38,9 +38,6 @@ function makeDeps({ runs, metricsSeq, metricheFerme = false }) {
         stageEquity: async () => ({}),
         finalize: async (runId, payload) => { finalized.push({ runId, payload }); return { data: { id: runId * 10 } }; },
         progress: async (_cmd, msg) => { seen.progress.push(String(msg)); return null; },
-        // Il digest si allega al ritorno di OGNI grind: senza stub i test cadrebbero
-        // sull'implementazione vera, che cerca la rete, e la suite si IMPIANTA invece di fallire.
-        sessionDigest: async (id) => ({ data: { session: { id }, compact: true, groups: [], moves: { total: 0, omitted: 0, items: [] } } }),
       },
       setInputs: async ({ inputs }) => { applied = { ...applied, ...inputs }; loadingPending = true; call += 1; return { updated_inputs: inputs, missing: [] }; },
       readReportFor: async (id) => {
@@ -1087,39 +1084,22 @@ test('gli stop restano visibili anche in modalita compatta', async () => {
   assert.ok(seen.progress.some((m) => /^⛔ run 1:/.test(m)), JSON.stringify(seen.progress));
 });
 
-// ── Il digest torna insieme al risultato ────────────────────────────────────────────────────────
-// Un passo che il modello deve ricordarsi di fare, prima o poi non lo fa: e' il difetto C1, dove
-// una sessione fu chiusa a 10 run su 20 fidandosi di `executed`. Qui lo stato ARRIVA.
+// ── Nessun digest di sessione ───────────────────────────────────────────────────────────────────
+// Le sessioni manuali non esistono piu': l'endpoint digest e' stato rimosso dalla piattaforma e il
+// grind non lo chiama. I rows restano completi con le loro metriche.
 
-test('il digest torna col risultato, senza doverlo chiedere', async () => {
+test('il ritorno non ha digest ne digest_error e sessionDigest non viene chiamato', async () => {
   const { deps } = makeDeps(unaRun());
+  let chiamato = false;
+  deps.api.sessionDigest = async () => { chiamato = true; throw new Error('404'); };
   const out = await grindSession(opzioni(), deps);
-  assert.equal(out.digest.session.id, 7);
-  assert.equal(out.digest.compact, true);
+  assert.equal(chiamato, false);
+  assert.equal('digest' in out, false);
+  assert.equal('digest_error' in out, false);
 });
 
-test('un digest irraggiungibile non fa fallire un grind riuscito', async () => {
-  // A questo punto i backtest sono gia' finalizzati e validi: perderli per un 500 sull'endpoint
-  // sarebbe assurdo.
-  const { deps, finalized } = makeDeps(unaRun());
-  deps.api.sessionDigest = async () => { throw new Error('500 dal server'); };
-  const out = await grindSession(opzioni(), deps);
-
-  assert.equal(out.executed, 1);
-  assert.equal(finalized.length, 1);
-  assert.equal(out.digest, null);
-  assert.match(out.digest_error, /500/);
-});
-
-test('col digest le metriche non si pagano due volte nei rows', async () => {
+test('i rows restano completi con le metriche', async () => {
   const { deps } = makeDeps(unaRun());
-  const out = await grindSession(opzioni(), deps);
-  assert.deepEqual(Object.keys(out.rows[0]).sort(), ['label', 'run_id', 'status']);
-});
-
-test('senza digest i rows restano completi: il grind non diventa muto', async () => {
-  const { deps } = makeDeps(unaRun());
-  deps.api.sessionDigest = async () => { throw new Error('giu'); };
   const out = await grindSession(opzioni(), deps);
   assert.ok('profit_factor' in out.rows[0], JSON.stringify(out.rows[0]));
   assert.ok('trades' in out.rows[0]);
@@ -1725,11 +1705,10 @@ test('coda vuota: nessun record e nessuna mediana', async () => {
   assert.equal(out.timing.mediane_done, null);
 });
 
-test('con il digest le righe si sfoltiscono ma i tempi no', async () => {
+test('le righe restano complete e i tempi si riassumono su di esse', async () => {
   const { deps } = makeDeps({ runs: [dueRun()[0]], metricsSeq: [M(), M({ net_profit: 200 })] });
   conOrologio(deps);
   const out = await grindSession({ ...OPT_TEMPO, measure_timing: true }, deps);
-  assert.ok(out.digest);
-  assert.equal('trades' in out.rows[0], false);
+  assert.equal('trades' in out.rows[0], true);
   assert.equal(out.timing.run[0].esito, 'done');
 });

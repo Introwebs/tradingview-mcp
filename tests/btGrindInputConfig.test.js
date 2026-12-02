@@ -47,7 +47,6 @@ function deps({ runs, tv, setInputsExtra = null }) {
       stageEquity: async () => ({}),
       finalize: async (runId, payload) => { finalized.push({ runId, payload }); return { data: { id: runId * 10 } }; },
       progress: async (_c, msg) => { progress.push(String(msg)); return null; },
-      sessionDigest: async (id) => ({ data: { session: { id }, compact: true, groups: [], moves: { total: 0, omitted: 0, items: [] } } }),
     },
     setInputs: async ({ inputs }) => {
       setCalls.push({ ...inputs });

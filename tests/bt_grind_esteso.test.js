@@ -28,7 +28,6 @@ function depsEsteso({ runs, tv }) {
       stageEquity: async () => ({}),
       finalize: async (runId, payload) => { finalized.push({ runId, payload }); return { data: { id: runId * 10 } }; },
       progress: async (_c, msg) => { progress.push(String(msg)); return null; },
-      sessionDigest: async (id) => ({ data: { session: { id }, compact: true, groups: [], moves: { total: 0, omitted: 0, items: [] } } }),
     },
     setInputs: async ({ inputs }) => { tv.setInputs(inputs); return { updated_inputs: inputs, missing: [] }; },
     readInputValues: async () => ({ ...tv.stato.inputs }),
