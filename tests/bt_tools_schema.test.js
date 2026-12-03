@@ -90,6 +90,9 @@ test('bt_phase accetta una fase nuova e una ripresa, e pretende la campagna', ()
   assert.equal(s.safeParse({ campaign_id: 3, phase_id: 9 }).success, true);
   assert.equal(s.safeParse({ type: 'base', trials: [{}] }).success, false);
   assert.equal(s.safeParse({ campaign_id: 3, type: 'tenuta', trials: [{}] }).success, false);
+  // La Taratura e il giro: `scale` e un tipo, il giro parte da 1.
+  assert.equal(s.safeParse({ campaign_id: 3, type: 'scale', round: 2, trials: [{ inputs: [{ name: 'Rischio', value: 0.35 }] }] }).success, true);
+  assert.equal(s.safeParse({ campaign_id: 3, type: 'entry', round: 0, trials: [{}] }).success, false);
   assert.equal(s.safeParse({ campaign_id: 3, type: 'entry', trials: [{ inputs: [{ name: 'X', value: null }] }] }).success, false);
 });
 

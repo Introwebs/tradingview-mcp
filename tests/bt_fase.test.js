@@ -20,6 +20,16 @@ test('esegue le prove, manda le righe e restituisce solo la tabella', async () =
   assert.equal(b.registro.leggi(9), null, 'consegnate: il file locale sparisce');
 });
 
+test('la Taratura e il giro della fase arrivano alla piattaforma', async () => {
+  const b = banco({ metricsSeq: [M(), M({ net_profit: 200 }), M({ net_profit: 300 }), M({ net_profit: 400 })] });
+  await eseguiFase({ campaign_id: 3, type: 'scale', round: 2, trials: tre, entity_id: 'ent1' }, b.deps);
+  assert.deepEqual([b.visto.open[0].type, b.visto.open[0].round], ['scale', 2]);
+
+  const senza = banco({ metricsSeq: [M(), M({ net_profit: 200 }), M({ net_profit: 300 }), M({ net_profit: 400 })] });
+  await eseguiFase({ campaign_id: 3, type: 'management', trials: tre, entity_id: 'ent1' }, senza.deps);
+  assert.equal('round' in senza.visto.open[0], false, 'senza giro decide la piattaforma: quello in corso');
+});
+
 test('una prova che tocca il periodo riservato ferma tutto prima di dichiarare la fase', async () => {
   const b = banco({ metricsSeq: [M()] });
   const out = await eseguiFase({ campaign_id: 3, type: 'management', entity_id: 'ent1',

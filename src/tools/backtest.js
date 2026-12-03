@@ -66,7 +66,8 @@ export function registerBacktestTools(server) {
     {
       campaign_id: z.number().int().describe('Id della campagna Pine Algos'),
       phase_id: z.number().int().optional().describe('Id della fase da riprendere; senza, si apre una fase nuova (servono type e trials). Non passarlo insieme a type o trials'),
-      type: z.enum(['base', 'entry', 'filter', 'management', 'risk', 'hold']).optional().describe('Tipo della fase nuova'),
+      type: z.enum(['base', 'entry', 'filter', 'management', 'risk', 'scale', 'hold']).optional().describe('Tipo della fase nuova (scale = Taratura della manopola di scala)'),
+      round: z.number().int().min(1).optional().describe('Facoltativo: il giro della fase nuova (1 il primo, 2 il secondo giro); senza, quello in corso'),
       symbol: z.string().optional().describe('Facoltativo: il mercato della campagna (per esempio TVC:NDQ); senza, vale quello della campagna. Deve essere il mercato della campagna'),
       trials: z.array(z.object({
         key: z.string().max(64).optional().describe('Chiave della prova (senza: t1, t2…)'),

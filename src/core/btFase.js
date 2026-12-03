@@ -185,7 +185,7 @@ const fermoPerPiattaforma = (m) => (m ? { kind: String(m.kind).slice(0, 60), det
 
 export async function eseguiFase(opts, deps = {}) {
   let {
-    campaign_id, phase_id = null, type = null, trials = null, symbol = null,
+    campaign_id, phase_id = null, type = null, trials = null, symbol = null, round = null,
     entity_id = null, strategy_name = null, command_id = null,
     max_trials_per_call = MAX_PROVE_PER_CHIAMATA, time_budget_ms = MAX_TEMPO_MS,
     // Gli stessi default di grindSession.
@@ -386,7 +386,8 @@ export async function eseguiFase(opts, deps = {}) {
     if (borse) return ferma(borse);
     // Si dichiara la scrittura della campagna (la chiave del confine), non quella di chi chiama:
     // e' anche quella su cui poi si misura.
-    const aperta = await allAvvio(() => api.openPhase(campaign_id, { type, symbol: trovato.chiave, trials: dichiarate }));
+    // Il giro va solo se chiesto: senza, la piattaforma usa quello in corso.
+    const aperta = await allAvvio(() => api.openPhase(campaign_id, { type, symbol: trovato.chiave, trials: dichiarate, ...(round != null ? { round } : {}) }));
     if (!aperta?.ok) {
       const r = aperta ?? {};
       let detail = r.message;
