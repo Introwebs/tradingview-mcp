@@ -494,3 +494,60 @@ test('il confine: entrambe le date, nel formato giusto, dentro il periodo di ric
   assert.equal(dentroIlConfine(c, '2018-01-01', '2024-01-01T00:00:00Z'), false, 'niente orari: solo YYYY-MM-DD');
   assert.equal(dentroIlConfine(null, '2018-01-01', '2020-01-01'), false);
 });
+
+// ── Il grafico torna alla configurazione di lavoro (prova dal vivo del 2026-12-04) ──
+//
+// Campagna locale n. 5: la prova 229 e' fallita e il grafico e' rimasto sulla sua configurazione
+// («Abilita long» spento con lo short gia' spento), cioe' senza nessun trade. L'utente ha trovato
+// la strategia «rotta» e l'ha rimessa a posto a mano.
+
+test('dopo una prova non riuscita il grafico torna alla configurazione di lavoro', async () => {
+  const b = banco({ metricsSeq: [M(), M({ net_profit: 200 })] });
+  let dopo = false;
+  let t = 0;
+  const { setInputs } = b.deps;
+  const applicati = [];
+  b.deps.setInputs = async (a) => { dopo = true; applicati.push({ ...a.inputs }); return setInputs(a); };
+  b.deps.readDeepState = async () => ({ found: true, requestId: 5, deep: true, status: 2 });
+  b.deps.reportObsoleto = async () => dopo;
+  b.deps.aggiornaReportSeObsoleto = async () => (dopo ? { obsoleto: true, cliccato: true } : { obsoleto: false, cliccato: false });
+  b.deps.now = () => (t += 50);
+  const out = await eseguiFase({ campaign_id: 3, type: 'management', trials: tre, entity_id: 'ent1' }, b.deps);
+
+  assert.equal(out.stopped_reason.kind, 'report_not_synced');
+  assert.deepEqual(applicati, [{ in_0: 2 }, { in_0: 1 }], 'prima la prova, poi il ritorno al valore di lavoro');
+  assert.deepEqual(await b.deps.readInputValues('ent1'), { in_0: 1, in_40: 10000 });
+  assert.equal(out.chart_restored, true);
+  assert.ok(b.visto.progress.some((p) => /configurazione di lavoro/.test(p)), 'il progress lo dice');
+});
+
+test('anche dopo una prova a zero trade in coda alla chiamata il grafico torna alla configurazione di lavoro', async () => {
+  const Zero = M({ total_trades: 0, net_profit: 0 });
+  const b = banco({ metricsSeq: [M(), Zero] });
+  const out = await eseguiFase({ campaign_id: 3, type: 'filter', entity_id: 'ent1',
+    trials: [{ inputs: [{ name: 'Risk/Reward', value: 9 }] }] }, b.deps);
+  assert.deepEqual([out.zero_trades, out.stopped_reason], [1, null]);
+  assert.deepEqual(await b.deps.readInputValues('ent1'), { in_0: 1, in_40: 10000 });
+  assert.equal(out.chart_restored, true);
+});
+
+test('una chiamata che finisce su una prova misurata non tocca il grafico dopo la prova', async () => {
+  const b = banco({ metricsSeq: [M(), M({ net_profit: 200 }), M({ net_profit: 300 }), M({ net_profit: 400 })] });
+  const out = await eseguiFase({ campaign_id: 3, type: 'management', trials: tre, entity_id: 'ent1' }, b.deps);
+  assert.equal(b.chart.setInputsChiamate, 3, 'una chiamata per prova e nessuna in piu\'');
+  assert.deepEqual(await b.deps.readInputValues('ent1'), { in_0: 4, in_40: 10000 });
+  assert.equal('chart_restored' in out, false);
+});
+
+test('se il grafico non si lascia rimettere a posto la fase non fallisce, e lo dice', async () => {
+  const Zero = M({ total_trades: 0, net_profit: 0 });
+  const b = banco({ metricsSeq: [M(), Zero] });
+  const { setInputs } = b.deps;
+  let n = 0;
+  b.deps.setInputs = async (a) => { n += 1; if (n === 2) throw new Error('CDP caduto'); return setInputs(a); };
+  const out = await eseguiFase({ campaign_id: 3, type: 'filter', entity_id: 'ent1',
+    trials: [{ inputs: [{ name: 'Risk/Reward', value: 9 }] }] }, b.deps);
+  assert.equal(out.zero_trades, 1);
+  assert.equal(out.chart_restored, false);
+  assert.equal(b.visto.inviate.length, 1, 'le righe si consegnano lo stesso');
+});

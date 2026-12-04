@@ -669,6 +669,35 @@ export async function eseguiFase(opts, deps = {}) {
     }
     esito.remaining_in_phase = n - fatte;
 
+    // 5b. Il grafico torna alla configurazione di lavoro quando la chiamata finisce su una prova
+    // che non e' una misura: fallita, o a zero trade. Prova dal vivo del 2026-12-04 (campagna n. 5):
+    // la prova 229 era «Abilita long» spento con lo short gia' spento, e' fallita, e il grafico e'
+    // rimasto li', senza nessun trade: l'utente l'ha trovato «rotto» e l'ha rimesso a posto a mano.
+    // Dopo una prova misurata non si tocca niente: la prova dopo parte da li', come sempre.
+    // Non fa mai fallire la fase: le righe sono gia' nel file locale e la consegna viene dopo.
+    const ultima = rows[rows.length - 1];
+    const diLavoro = stato.working_config ?? [];
+    if (ultima && ultima.status !== 'measured' && diLavoro.length) {
+      let rimesso = false;
+      try {
+        const { target, delta } = daApplicare(perChiave, diLavoro, await readInputValues(entity_id));
+        if (Object.keys(delta).length) {
+          await setInputs({ entity_id, inputs: delta });
+          // In esteso il cambio di input lascia sul tester il report della prova col banner
+          // «obsoleto»: lo si preme una volta, senza aspettare l'arrivo (la chiamata dopo sa
+          // aspettare una richiesta in volo).
+          try { await aggiornaReportSeObsoleto(); } catch { /* il tester si aggiorna alla prova dopo */ }
+        }
+        rimesso = readbackMatches(target, await readInputValues(entity_id));
+      } catch { rimesso = false; }
+      esito.chart_restored = rimesso;
+      try {
+        await api.progress(command_id, rimesso
+          ? `Fase ${nome()}: grafico rimesso alla configurazione di lavoro`
+          : `⚠ Fase ${nome()}: non sono riuscito a rimettere il grafico alla configurazione di lavoro, è rimasto sull'ultima prova`);
+      } catch { /* il progress non fa fallire la fase */ }
+    }
+
     // 6. Consegna. Se non riesce, `table` e `budget` restano null (non quelli di una consegna
     // precedente della stessa chiamata) e il fermo del ciclo resta dentro quello nuovo.
     if (rows.length) {
