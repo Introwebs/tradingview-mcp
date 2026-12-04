@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseDataItaliana, parseEtichettaPeriodo, setCustomPeriod, readTestPeriod, etichettaSembraPeriodo, VOCE_MENU_PERIODO } from '../src/core/btPeriod.js';
-import { numeroItaliano, parsePannello, readPanelMetrics, ensureTesterPanel } from '../src/core/btPanel.js';
+import { numeroItaliano, parsePannello, readPanelMetrics, ensureTesterPanel, reportSenzaTrade } from '../src/core/btPanel.js';
 
 // I testi qui sotto sono COPIATI dal pannello vero il 2026-08-11, non scritti a mente.
 // La lezione del progetto: una fixture inventata che codifica la stessa assunzione del codice
@@ -330,4 +330,97 @@ test('readPanelMetrics: scheda Metriche gia\' attiva -> nessun click, messaggio 
   assert.equal(tabVisto.clic, 0, 'non deve fare toggle su una scheda gia\' giusta');
   assert.equal(out.retryable, true);
   assert.match(out.error, /non ancora disponibile/);
+});
+
+// ── Zero trade riconosciuto DAI DATI, non dalla frase (prova dal vivo del 2026-12-04) ──
+//
+// Campagna locale n. 5, prova 229: «Abilita long» spento con «Abilita short» gia' spento. Il tester
+// mostrava un testo che la sola espressione sulle frasi non riconosce, lo stato usciva `assente`
+// e la prova si chiudeva `runtime_error` invece di `zero_trades`. Testo e modello qui sotto sono
+// COPIATI dal tester vero il 2026-12-04 (TVC:DJI 15m, periodo 2018-01-01 → 2024-09-10, esteso).
+const TESTER_SENZA_TRADE_2026_12_04 = '1 gen 2018 — 10 set 2024 Esteso 100 K USD Livello di dettaglio predefinito Esecuzione dello script 1 Per visualizzare il report sulla strategia è necessario effettuare delle operazioniCon le impostazioni attuali, questa strategia non ha effettuato alcuna operazione. Prova a modificare il simbolo, il timeframe, il capitale iniziale o la dimensione dell\'ordine.Attenzione! I trade nel backtesting esteso compaiono solo nella scheda Report strategia e non vengono visualizzate sul grafico. Scopri di più Chiudi';
+
+/** Il modello del tester come l'ha esposto TradingView il 2026-12-04 (richiesta 66, stato 2). */
+function modelloDel0412({ stato = 2, totalTrades = 0, trades = [], totalOpenTrades = 0,
+  da = 1514903400000, a = 1725911100000, chiestoDa = 1514764800000, chiestoA = 1726012800000, deep = true } = {}) {
+  return {
+    _isDeepBacktesting: deep,
+    _deepBacktestingManager: {
+      _requestId: 66, _fromDate: chiestoDa, _toDate: chiestoA,
+      _statusDeepBacktesting: { value: () => ({ type: stato }) },
+      _reportDataDeepBacktesting: { value: () => ({
+        trades, filledOrders: [],
+        performance: { all: { totalTrades, totalOpenTrades, netProfit: 0, totalProfit: 0 }, sharpeRatio: null },
+        settings: { dateRange: { backtest: { from: da, to: a }, trade: { from: null, to: null } } },
+      }) },
+    },
+  };
+}
+
+/** Una pagina col solo contenitore del tester: niente «Statistiche chiave», niente schede. */
+function paginaTester({ testo = TESTER_SENZA_TRADE_2026_12_04, modello = null } = {}) {
+  const pan = { textContent: testo, children: [], querySelectorAll: () => [] };
+  if (modello) {
+    // Il modello sta in uno hook di un antenato, come dal vivo: non nel primo nodo.
+    const antenato = { memoizedState: { memoizedState: null, next: { memoizedState: modello, next: null } }, return: null };
+    pan.__reactFiber$finto = { memoizedState: null, return: antenato };
+  }
+  const document = {
+    querySelectorAll: () => [],
+    querySelector: (sel) => (/backtesting/.test(sel) ? pan : null),
+    getElementById: () => null,
+  };
+  return async (js) => new Function('document', `return ${js.trim()};`)(document);
+}
+
+test('tester senza nessun trade (schermata del 2026-12-04): zero trade, non pannello assente', async () => {
+  const out = await readPanelMetrics({ evaluate: paginaTester({ modello: modelloDel0412() }) });
+  assert.equal(out.success, true, `letto come errore: ${out.error}`);
+  assert.equal(out.empty, true);
+  assert.equal(out.source, 'panel');
+  assert.deepEqual(out.metrics, { total_trades: 0, winning_trades: 0, losing_trades: 0 });
+});
+
+test('zero trade dai dati: una richiesta ancora in volo non prova niente (il report e\' quello di prima)', async () => {
+  const out = await readPanelMetrics({ evaluate: paginaTester({ modello: modelloDel0412({ stato: 1 }) }) });
+  assert.equal(out.success, false);
+  assert.equal(out.retryable, true);
+});
+
+test('zero trade dai dati: un report con dei trade non e\' un tester vuoto', async () => {
+  const conTrade = modelloDel0412({ totalTrades: 12, trades: new Array(12).fill({}) });
+  const out = await readPanelMetrics({ evaluate: paginaTester({ modello: conTrade }) });
+  assert.equal(out.success, false);
+  assert.equal(out.retryable, true);
+  // Un trade ancora aperto e nessuno chiuso: TradingView disegna le statistiche, non e' "vuoto".
+  const soloAperto = modelloDel0412({ totalOpenTrades: 1 });
+  const out2 = await readPanelMetrics({ evaluate: paginaTester({ modello: soloAperto }) });
+  assert.equal(out2.success, false);
+});
+
+test('zero trade dai dati: il report di un altro periodo non si presta', async () => {
+  // Report fermo al 2026 mentre il periodo chiesto finisce nel 2024.
+  const altroPeriodo = modelloDel0412({ da: 1698845400000, a: 1796330700000 });
+  const out = await readPanelMetrics({ evaluate: paginaTester({ modello: altroPeriodo }) });
+  assert.equal(out.success, false);
+  assert.equal(out.retryable, true);
+});
+
+test('modello del tester non leggibile: resta l\'errore riprovabile, e dice cosa mostra il pannello', async () => {
+  const out = await readPanelMetrics({ evaluate: paginaTester({ modello: null }) });
+  assert.equal(out.success, false);
+  assert.equal(out.retryable, true);
+  assert.match(out.error, /non ancora disponibile/);
+  assert.match(out.error, /non ha effettuato alcuna operazione/, 'l\'errore deve riportare il testo vero del pannello');
+});
+
+test('reportSenzaTrade: solo un report pronto, del periodo chiesto, con zero trade chiusi e aperti', () => {
+  const buono = { stato: 2, total_trades: 0, open_trades: 0, righe: 0, da: 1514903400000, a: 1725911100000, chiesto_da: 1514764800000, chiesto_a: 1726012800000 };
+  assert.equal(reportSenzaTrade(buono), true);
+  assert.equal(reportSenzaTrade(null), false);
+  assert.equal(reportSenzaTrade({ ...buono, stato: 3 }), false, 'richiesta in errore');
+  assert.equal(reportSenzaTrade({ ...buono, stato: null }), false, 'nessuna richiesta estesa');
+  assert.equal(reportSenzaTrade({ ...buono, total_trades: null }), false, 'conteggio non numerico');
+  assert.equal(reportSenzaTrade({ ...buono, righe: 3 }), false);
+  assert.equal(reportSenzaTrade({ ...buono, chiesto_da: null }), false, 'periodo chiesto non leggibile');
 });

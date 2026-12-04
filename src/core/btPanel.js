@@ -466,6 +466,37 @@ export function rischioDalReportDelPeriodo(report, { panel = {}, periodo = {} } 
 }
 
 /**
+ * Il tester e' senza trade? Lo dicono i DATI del report esteso, non la frase del pannello.
+ *
+ * Perche' esiste (prova dal vivo del 2026-12-04, campagna n. 5): quando la strategia non fa NESSUN
+ * trade TradingView non disegna «Statistiche chiave» e mostra una frase. Le frasi sono piu' d'una
+ * («Questo report richiede dati dei trade», «Per visualizzare il report sulla strategia è necessario
+ * effettuare delle operazioni…») e cambiano con gli aggiornamenti: riconoscerle a testo ha fatto
+ * chiudere uno zero trade come `runtime_error`. Il report del backtest esteso invece c'e' sempre
+ * (`_deepBacktestingManager._reportDataDeepBacktesting`), con `totalTrades` 0 e `trades` vuoto.
+ *
+ * Si crede al report solo se: la richiesta e' atterrata (stato 2: con una richiesta in volo il
+ * report e' ancora quello di prima), non ha trade ne' chiusi ne' aperti, e le sue date stanno nel
+ * periodo chiesto al tester. Qualunque pezzo mancante = false, e vale il comportamento di prima.
+ *
+ * Gira anche DENTRO la pagina (il sorgente viene iniettato da `readPanelMetrics`): niente chiusure,
+ * niente import, sintassi semplice.
+ *
+ * @param {{stato: number|null, total_trades: number, open_trades?: number|null, righe: number,
+ *   da: number, a: number, chiesto_da: number, chiesto_a: number}|null} r
+ */
+export function reportSenzaTrade(r) {
+  if (!r || typeof r !== 'object') return false;
+  if (r.stato !== 2) return false;
+  if (r.total_trades !== 0 || r.righe !== 0) return false;
+  if (r.open_trades !== undefined && r.open_trades !== null && r.open_trades !== 0) return false;
+  var num = function (x) { return typeof x === 'number' && isFinite(x); };
+  if (!num(r.da) || !num(r.a) || !num(r.chiesto_da) || !num(r.chiesto_a)) return false;
+  var giorno = 86400000;
+  return r.da >= r.chiesto_da - giorno && r.a <= r.chiesto_a + giorno;
+}
+
+/**
  * Le metriche correnti del pannello, nella stessa forma di `readReportFor`
  * (`{success, metrics, source, error}`) cosi' che `toFinalizePayload` e `detectAnomaly` non
  * debbano sapere da dove arrivano.
@@ -494,6 +525,46 @@ export async function readPanelMetrics({ evaluate = realEvaluate } = {}) {
       if (/richiede dati dei trade|almeno un trade|requires trade data|at least one trade/i.test(pt)) {
         return { stato: 'vuoto' };
       }
+      // Stato VUOTO riconosciuto DAI DATI (2026-12-04): la frase qui sopra e' una sola delle
+      // tante. Si legge il report del backtest esteso dal modello del tester (lo stesso che usa
+      // btDeep.js) e si chiede a reportSenzaTrade se e' un report pronto, del periodo chiesto,
+      // senza nessun trade. Modello non trovato o cambiato = null = si prosegue come prima.
+      var riassunto = (function() {
+        if (!pan) return null;
+        try {
+          var m = null;
+          var cands = [pan].concat([].slice.call(pan.querySelectorAll('div')).slice(0, 60));
+          for (var c = 0; c < cands.length && !m; c++) {
+            var key = Object.keys(cands[c]).find(function(k) { return k.indexOf('__reactFiber') === 0; });
+            var f = key ? cands[c][key] : null;
+            for (var lvl = 0; f && lvl < 90 && !m; lvl++, f = f.return) {
+              var h = f.memoizedState;
+              for (var hi = 0; h && hi < 40 && !m; hi++, h = h.next) {
+                var st = h.memoizedState;
+                if (st && typeof st === 'object' && st._deepBacktestingManager) m = st;
+              }
+            }
+          }
+          if (!m || m._isDeepBacktesting !== true) return null;
+          var g = m._deepBacktestingManager;
+          var sd = g._statusDeepBacktesting && typeof g._statusDeepBacktesting.value === 'function' ? g._statusDeepBacktesting.value() : null;
+          var w = g._reportDataDeepBacktesting;
+          var v = w && typeof w.value === 'function' ? w.value() : null;
+          if (!v || !v.performance || !v.performance.all) return null;
+          var bt = (v.settings && v.settings.dateRange && v.settings.dateRange.backtest) || {};
+          return {
+            stato: sd && typeof sd.type === 'number' ? sd.type : null,
+            total_trades: v.performance.all.totalTrades,
+            open_trades: v.performance.all.totalOpenTrades,
+            righe: Array.isArray(v.trades) ? v.trades.length : null,
+            da: bt.from, a: bt.to, chiesto_da: g._fromDate, chiesto_a: g._toDate,
+          };
+        } catch (e) { return null; }
+      })();
+      if ((${reportSenzaTrade.toString()})(riassunto)) return { stato: 'vuoto', fonte: 'dati' };
+      // Quello che il pannello mostra davvero, per l'errore: «pannello chiuso o in ridisegno» da
+      // solo ha mandato l'operatore a controllare il pannello mentre la risposta era scritta li'.
+      var mostrato = pt.replace(/\\s+/g, ' ').trim().slice(0, 400);
       // Scheda sbagliata: il tester ha due schede, "Metriche" (id "Strategy report") e "Trade"
       // (id "List of Trades"). TradingView riapre l'ultima usata, e su "Trade" il blocco non
       // esiste: il grind si fermava due volte di fila con runtime_error (sessione 34, 2026-11-15).
@@ -506,7 +577,7 @@ export async function readPanelMetrics({ evaluate = realEvaluate } = {}) {
         tab.click();
         return { stato: 'assente', schedaCambiata: true };
       }
-      return { stato: 'assente' };
+      return { stato: 'assente', mostrato: mostrato };
     })()
   `);
 
@@ -522,7 +593,8 @@ export async function readPanelMetrics({ evaluate = realEvaluate } = {}) {
     // riprovare, NON ripiegare sull'API interna, che con un periodo ristretto risponde sbagliato.
     const error = letto && letto.schedaCambiata
       ? 'blocco "Statistiche chiave" non visibile: era attiva la scheda "Trade", passato a "Metriche"'
-      : 'blocco "Statistiche chiave" non ancora disponibile (pannello chiuso o in ridisegno)';
+      : 'blocco "Statistiche chiave" non ancora disponibile (pannello chiuso o in ridisegno)'
+        + (letto && letto.mostrato ? ` — il pannello mostra: «${letto.mostrato}»` : '');
     return { success: false, retryable: true, metrics: {}, source: 'panel', error };
   }
   const metrics = parsePannello(testo);
