@@ -145,7 +145,7 @@ export function numeroItaliano(s) {
 }
 
 /**
- * Estrae le metriche dal testo del blocco "Statistiche chiave".
+ * Estrae le metriche dal testo del riquadro delle statistiche.
  * Esportata a parte per poterla testare su testo reale senza browser.
  */
 export function parsePannello(testo) {
@@ -197,7 +197,7 @@ export function parsePannello(testo) {
  * Garantisce che il pannello Strategy Tester sia aperto e non minimizzato.
  *
  * Serve perche' il grind DIPENDE dal pannello per le run con periodo ristretto: se e' minimizzato,
- * il blocco "Statistiche chiave" non e' proprio nel DOM.
+ * il riquadro delle statistiche non e' proprio nel DOM.
  *
  * ⚠️ NON MISURARE PIXEL QUI — LEGGERE PERCHE' PRIMA DI RITOCCARE ⚠️
  * La prima stesura (2026-08-11) deduceva lo stato del pannello da
@@ -497,11 +497,31 @@ export function reportSenzaTrade(r) {
 }
 
 /**
+ * E' il riquadro con le statistiche principali del tester? Si riconosce dalle sue VOCI, le stesse
+ * che legge `parsePannello`, non dal titolo: TradingView ha tolto (visto il 2026-12-15) «Statistiche
+ * chiave» lasciando il riquadro identico, e ogni lettura e' fallita.
+ *
+ * Anche i contenitori del riquadro contengono le voci: chi chiama tiene l'ULTIMO che risponde si'
+ * nell'ordine del documento, cioe' il piu' interno. `figli` scarta i contenitori molto grandi.
+ *
+ * Gira DENTRO la pagina (il sorgente viene iniettato da `readPanelMetrics`): niente chiusure,
+ * niente import, sintassi semplice.
+ */
+export function eBloccoStatistiche(testo, figli) {
+  var t = String(testo || '');
+  return figli < 30
+    && t.indexOf('P&L totale') >= 0
+    && t.indexOf('Massimo drawdown') >= 0
+    && t.indexOf('Operazioni in guadagno') >= 0
+    && t.indexOf('Profit factor') >= 0;
+}
+
+/**
  * Le metriche correnti del pannello, nella stessa forma di `readReportFor`
  * (`{success, metrics, source, error}`) cosi' che `toFinalizePayload` e `detectAnomaly` non
  * debbano sapere da dove arrivano.
  *
- * NOTA: il blocco "Statistiche chiave" non espone Sharpe e Sortino: li completa il grind con
+ * NOTA: il riquadro delle statistiche non espone Sharpe e Sortino: li completa il grind con
  * `readPeriodReport` + `rischioDalReportDelPeriodo`, solo se quel report coincide con questo
  * pannello. Altrimenti restano `undefined` e il payload li manda null: e'
  * preferibile un buco dichiarato a un numero inventato.
@@ -509,11 +529,12 @@ export function reportSenzaTrade(r) {
 export async function readPanelMetrics({ evaluate = realEvaluate } = {}) {
   const letto = await evaluate(`
     (function() {
+      var eBlocco = ${eBloccoStatistiche.toString()};
       var host = null;
       var divs = document.querySelectorAll('div');
       for (var i = 0; i < divs.length; i++) {
         var t = divs[i].textContent || '';
-        if (t.indexOf('Statistiche chiave') >= 0 && t.indexOf('P&L totale') >= 0 && divs[i].children.length < 30) host = divs[i];
+        if (eBlocco(t, divs[i].children.length)) host = divs[i];
       }
       if (host) return { stato: 'stats', testo: host.textContent.replace(/\\s+/g, ' ').trim().slice(0, 400) };
 
@@ -592,8 +613,8 @@ export async function readPanelMetrics({ evaluate = realEvaluate } = {}) {
     // di timeframe o di periodo. Non e' un errore definitivo, e' un "non ancora": chi legge deve
     // riprovare, NON ripiegare sull'API interna, che con un periodo ristretto risponde sbagliato.
     const error = letto && letto.schedaCambiata
-      ? 'blocco "Statistiche chiave" non visibile: era attiva la scheda "Trade", passato a "Metriche"'
-      : 'blocco "Statistiche chiave" non ancora disponibile (pannello chiuso o in ridisegno)'
+      ? 'riquadro delle statistiche non visibile: era attiva la scheda "Trade", passato a "Metriche"'
+      : 'riquadro delle statistiche non ancora disponibile (pannello chiuso o in ridisegno)'
         + (letto && letto.mostrato ? ` — il pannello mostra: «${letto.mostrato}»` : '');
     return { success: false, retryable: true, metrics: {}, source: 'panel', error };
   }

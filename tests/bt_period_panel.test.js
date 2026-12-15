@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseDataItaliana, parseEtichettaPeriodo, setCustomPeriod, readTestPeriod, etichettaSembraPeriodo, VOCE_MENU_PERIODO } from '../src/core/btPeriod.js';
-import { numeroItaliano, parsePannello, readPanelMetrics, ensureTesterPanel, reportSenzaTrade } from '../src/core/btPanel.js';
+import { numeroItaliano, parsePannello, readPanelMetrics, ensureTesterPanel, reportSenzaTrade, eBloccoStatistiche } from '../src/core/btPanel.js';
 
 // I testi qui sotto sono COPIATI dal pannello vero il 2026-08-11, non scritti a mente.
 // La lezione del progetto: una fixture inventata che codifica la stessa assunzione del codice
@@ -77,7 +77,7 @@ test('readPanelMetrics degrada con un errore RIPROVABILE se il pannello non c e'
   const out = await readPanelMetrics({ evaluate: async () => ({ stato: 'assente' }) });
   assert.equal(out.success, false);
   assert.equal(out.retryable, true);
-  assert.match(out.error, /Statistiche chiave/);
+  assert.match(out.error, /riquadro delle statistiche/);
 });
 
 test('stato VUOTO del pannello = zero trade, non "pannello non pronto"', async () => {
@@ -423,4 +423,49 @@ test('reportSenzaTrade: solo un report pronto, del periodo chiesto, con zero tra
   assert.equal(reportSenzaTrade({ ...buono, total_trades: null }), false, 'conteggio non numerico');
   assert.equal(reportSenzaTrade({ ...buono, righe: 3 }), false);
   assert.equal(reportSenzaTrade({ ...buono, chiesto_da: null }), false, 'periodo chiesto non leggibile');
+});
+
+// ── Il riquadro senza titolo (2026-12-15) ──
+//
+// TradingView ha tolto il titolo «Statistiche chiave» dal pannello: il riquadro e le sue voci ci
+// sono ancora, ma la lettura lo cercava per titolo e ogni backtest usciva `metrics_unreadable`.
+// Testo COPIATO dal pannello vero il 2026-12-15 (TVC:NDQ 15m, backtest locale 324).
+const PANNELLO_2026_12_15 = 'P&L totale+168.844,41USD+168,84%Massimo drawdown16.877,85USD6,59%Operazioni in guadagno46,70%2672/5722Profit factor1,254';
+
+/** Una pagina coi soli div dati, nell'ordine del documento (il contenitore prima del contenuto). */
+function paginaConDiv(divs) {
+  const nodi = divs.map(({ testo, figli = 4 }) => ({ textContent: testo, children: new Array(figli).fill({}) }));
+  const document = { querySelectorAll: () => nodi, querySelector: () => null, getElementById: () => null };
+  return async (js) => new Function('document', `return ${js.trim()};`)(document);
+}
+
+test('pannello del 2026-12-15, senza il titolo: le metriche si leggono', async () => {
+  const out = await readPanelMetrics({ evaluate: paginaConDiv([
+    { testo: `1 gen 2018 — 10 set 2024 Esteso 100 K USD ${PANNELLO_2026_12_15} PerformanceP&L cumulativo` },
+    { testo: PANNELLO_2026_12_15 },
+    { testo: 'P&L totale+168.844,41USD+168,84%' },
+  ]) });
+  assert.equal(out.success, true, `non letto: ${out.error}`);
+  assert.equal(out.source, 'panel');
+  assert.equal(out.metrics.net_profit, 168844.41);
+  assert.ok(Math.abs(out.metrics.net_profit_percent - 1.6884) < 1e-9);
+  assert.equal(out.metrics.max_drawdown, 16877.85);
+  assert.equal(out.metrics.total_trades, 5722);
+  assert.equal(out.metrics.winning_trades, 2672);
+  assert.equal(out.metrics.profit_factor, 1.254);
+});
+
+test('il pannello col titolo di prima si legge ancora, anche a zero trade', async () => {
+  const pieno = await readPanelMetrics({ evaluate: paginaConDiv([{ testo: PANNELLO_24_TRADE }]) });
+  assert.equal(pieno.metrics.total_trades, 24);
+  const zero = await readPanelMetrics({ evaluate: paginaConDiv([{ testo: PANNELLO_0_TRADE }]) });
+  assert.equal(zero.metrics.total_trades, 0);
+});
+
+test('eBloccoStatistiche: servono tutte le voci, e non il contenitore di mezza pagina', () => {
+  assert.equal(eBloccoStatistiche(PANNELLO_2026_12_15, 4), true);
+  assert.equal(eBloccoStatistiche(PANNELLO_2026_12_15, 30), false);
+  assert.equal(eBloccoStatistiche('P&L totale+168.844,41USD+168,84%', 2), false);
+  assert.equal(eBloccoStatistiche('PerformanceP&L cumulativoBuy and hold', 2), false);
+  assert.equal(eBloccoStatistiche(null, 2), false);
 });
