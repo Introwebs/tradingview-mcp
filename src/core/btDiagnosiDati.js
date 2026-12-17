@@ -91,10 +91,12 @@ const SERIE = `var chart = window.TradingViewApi._activeChartWidgetWV.value();
  *
  * @param {number} to_ms escluso: esce dalla pagina solo una candela FINITA entro li'. Una che comincia prima e
  *   finisce dopo porterebbe fuori prezzi del periodo riservato
+ * @param {number|null} prima_entrata_ms la prima entrata del backtest: uno strumento nato dopo l'inizio del periodo
+ *   (MES, maggio 2019) non avra' mai candele dal primo giorno, e bastano quelle che coprono i trade
  * @returns `{ candele, timeframe, from, to, copre }` (from/to in ms, null senza candele). `copre` e'
- *   false quando nemmeno il timeframe piu' lungo arriva all'inizio: allora e' quello con piu' storia.
+ *   false quando nemmeno il timeframe piu' lungo arriva all'inizio o alla prima entrata: allora e' quello con piu' storia.
  */
-export async function leggiCandele({ evaluate = realEvaluate, setTimeframe = realSetTimeframe, sleep = realSleep, backtest_tf, from_ms, to_ms }) {
+export async function leggiCandele({ evaluate = realEvaluate, setTimeframe = realSetTimeframe, sleep = realSleep, backtest_tf, from_ms, to_ms, prima_entrata_ms = null }) {
   const base = minutiDi(backtest_tf);
   const scala = [String(backtest_tf), ...SCALA.filter((tf) => minutiDi(tf) > base)];
 
@@ -111,7 +113,8 @@ export async function leggiCandele({ evaluate = realEvaluate, setTimeframe = rea
       }
       return { tf: String(chart.resolution()), passo: passo, n: n, prima: v ? v[0] : null, carica: ms.isLoading(), altre: altre };
     })()`);
-  const copreDa = (s) => s.prima !== null && s.prima * 1000 <= from_ms + TOLLERANZA_MS;
+  const copreDa = (s) => s.prima !== null
+    && (s.prima * 1000 <= from_ms + TOLLERANZA_MS || (prima_entrata_ms !== null && s.prima * 1000 <= prima_entrata_ms));
 
   async function carica(tf) {
     await setTimeframe({ timeframe: tf });

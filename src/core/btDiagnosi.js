@@ -48,7 +48,8 @@ export async function diagnostica({ analysis_id, backtest_id, command_id = null 
   let letto;
   try {
     await nota('Carico le candele');
-    letto = await leggiCandele({ evaluate, setTimeframe, sleep, backtest_tf: tf, from_ms: period.from_ms, to_ms: period.to_ms });
+    letto = await leggiCandele({ evaluate, setTimeframe, sleep, backtest_tf: tf, from_ms: period.from_ms, to_ms: period.to_ms,
+      prima_entrata_ms: report.righe.reduce((m, r) => (m === null || r.entry_time < m ? r.entry_time : m), null) });
   } finally {
     // Il grafico resta sul backtest diagnosticato. Un guasto qui non deve coprire quello vero.
     await Promise.resolve(setTimeframe({ timeframe: tf })).catch(() => null);

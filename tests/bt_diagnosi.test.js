@@ -237,3 +237,22 @@ test('le righe aperte non escono dalla pagina, i tempi e i lati si', async () =>
   assert.deepEqual(out.righe[1], RIGHE[1]);
   assert.ok(Math.abs(out.net_open_included - (RIGHE.slice(0, 3).reduce((t, r) => t + r.pnl, 0) + 12)) < 1e-6);
 });
+
+test('strumento nato dopo l inizio del periodo: bastano le candele che coprono i trade', async () => {
+  // Visto dal vivo il 17/12/2026: MES esiste da maggio 2019, periodo dal 2018. Nessun timeframe
+  // arrivava all'inizio del periodo, si finiva sulle giornaliere e quattro controlli restavano muti.
+  const sposta = 10 * GIORNO;
+  const righe = RIGHE.map((r) => ({ ...r, entry_time: r.entry_time + sposta, exit_time: r.exit_time + sposta }));
+  const nascita = INIZIO + 8 * GIORNO;
+  const b = banco({ righe, pag: { storia: { 60: nascita, 240: nascita, D: nascita } } });
+  const out = await b.via();
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  assert.equal(out.candles.timeframe, '60');
+  assert.notEqual(out.checks.find((c) => c.key === 'stop_recovery').status, 'insufficient');
+});
+
+test('candele che cominciano dopo la prima entrata non coprono', async () => {
+  const nascita = INIZIO + 8 * GIORNO;
+  const out = await banco({ pag: { storia: { 60: nascita, 240: nascita, D: nascita } } }).via();
+  assert.equal(out.checks.find((c) => c.key === 'stop_recovery').status, 'insufficient');
+});
