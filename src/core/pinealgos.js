@@ -212,6 +212,10 @@ export function makeApi({
     finalize(runId, payload) {
       return req('POST', `/api/v1/backtest-runs/${runId}/finalize`, { body: payload });
     },
+    /** Le misure di una diagnosi, sull'Analisi. Un rifiuto del server (4xx) torna come `{ ok:false, ... }`. */
+    putMeasurements(analysisId, body) {
+      return reqConEsito('PUT', `/api/v1/analyses/${analysisId}/measurements`, body);
+    },
     progress(commandId, message) {
       if (!commandId) return Promise.resolve(null);
       return req('POST', `/api/v1/operator/commands/${commandId}/progress`, { body: { message } })

@@ -193,3 +193,15 @@ test('un 4xx con corpo non JSON letto da una Response vera conserva il testo', a
   assert.equal(out.ok, false);
   assert.match(out.message, /HTTP 404: <html>non trovato/);
 });
+
+test('putMeasurements manda il corpo e torna il rifiuto del server invece di lanciare', async () => {
+  const calls = [];
+  const api = makeApi({ base: 'https://a.test', token: 'T', fetchImpl: async (url, opts) => {
+    calls.push({ url, method: opts.method, body: opts.body });
+    return { ok: false, status: 422, text: async () => JSON.stringify({ message: 'Misure di un altro backtest.' }) };
+  } });
+  const out = await api.putMeasurements(9, { schema: 1 });
+  assert.deepEqual(calls, [{ url: 'https://a.test/api/v1/analyses/9/measurements', method: 'PUT', body: '{"schema":1}' }]);
+  assert.equal(out.ok, false);
+  assert.equal(out.message, 'Misure di un altro backtest.');
+});

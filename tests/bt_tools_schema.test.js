@@ -130,3 +130,13 @@ test('bt_phase: se la piattaforma non risponde all avvio lo dice in italiano', a
   assert.match(errore(r), /^La piattaforma non risponde: .+ Nessuna prova è stata eseguita\.$/s);
   assert.match(errore(r), /127\.0\.0\.1:1|fetch failed/);
 });
+
+test('bt_diagnose: due id obbligatori, e la descrizione dice sola lettura e una chiamata sola', () => {
+  const s = schemi().bt_diagnose;
+  assert.equal(s.safeParse({ analysis_id: 9, backtest_id: 324 }).success, true);
+  assert.equal(s.safeParse({ analysis_id: 9, backtest_id: 324, command_id: 7 }).success, true);
+  assert.equal(s.safeParse({ backtest_id: 324 }).success, false);
+  const { desc } = tool('bt_diagnose');
+  assert.match(desc, /sola lettura/i);
+  assert.match(desc, /una (sola )?(volta|chiamata)/i);
+});

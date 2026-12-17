@@ -3,6 +3,7 @@ import { jsonResult } from './_format.js';
 import * as core from '../core/backtest.js';
 import { resolveConfig, makeApi } from '../core/pinealgos.js';
 import { applyBacktest } from '../core/btApply.js';
+import { diagnostica } from '../core/btDiagnosi.js';
 import { eseguiFase } from '../core/btFase.js';
 import { creaRegistro } from '../core/btRegistro.js';
 
@@ -54,6 +55,25 @@ export function registerBacktestTools(server) {
         const { base, token } = resolveConfig();
         const api = makeApi({ base, token });
         return jsonResult(await applyBacktest(args, { api }));
+      } catch (err) {
+        return jsonResult({ success: false, error: err.message }, true);
+      }
+    }
+  );
+
+  server.tool(
+    'bt_diagnose',
+    'Diagnosi di un backtest Pine Algos, in una chiamata sola: lo riproduce sul chart, controlla che trade e netto coincidano, legge tutti i trade e le candele del periodo, calcola i controlli (vantaggio, entrata, stop, uscita, lati, orari) e deposita le misure sull\'Analisi. Sola lettura del codice: non compila e non salva niente. Ritorna i controlli già calcolati col loro stato (confirmed, possible, not_shown, insufficient): non rifare i conti a mano e non leggere altri periodi. Può durare qualche minuto. Si ferma con un codice (report_mismatch, report_unreadable, version_mismatch, measurements_rejected…) invece di misurare un altro backtest.',
+    {
+      analysis_id: z.number().int().describe('Id dell\'Analisi di tipo diagnosi che riceve le misure'),
+      backtest_id: z.number().int().describe('Id del backtest Pine Algos da diagnosticare'),
+      command_id: z.number().int().optional().describe('Id del comando operatore, per i progress in console'),
+    },
+    async (args) => {
+      try {
+        const { base, token } = resolveConfig();
+        const api = makeApi({ base, token });
+        return jsonResult(await diagnostica(args, { api }));
       } catch (err) {
         return jsonResult({ success: false, error: err.message }, true);
       }
