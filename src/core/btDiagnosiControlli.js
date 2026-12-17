@@ -103,6 +103,45 @@ export function intervallo(valori, { seme, giri, livello }) {
   return ricampiona(valori, { seme, giri, livello });
 }
 
+/**
+ * Quante volte, rimescolando i risultati fra le fasce, la peggiore viene cosi' male o peggio. Fra 24
+ * ore ce n'e' sempre una peggiore, e con vincite rare e grosse puo' sembrarlo molto: l'intervallo da
+ * solo lascerebbe passare troppi falsi allarmi. Si rimescolano i blocchi giorno × fascia, perche' i
+ * trade dello stesso momento vanno insieme. Una strategia che perde ovunque uguale non c'entra: qui
+ * si chiede se quella fascia e' peggiore delle altre.
+ */
+function probabilitaPerCaso(gruppi, peggiore) {
+  const blocchi = gruppi.flatMap(({ casi }, fascia) => {
+    const m = new Map();
+    for (const p of casi) {
+      const g = giornoDi(p.entry_time);
+      if (!m.has(g)) m.set(g, { fascia, s: 0, n: 0 });
+      const b = m.get(g);
+      b.s += p.R; b.n++;
+    }
+    return [...m.values()];
+  });
+  const generale = somma(blocchi.map((b) => b.s)) / somma(blocchi.map((b) => b.n));
+  const scarto = (s, n) => (n ? (s / n - generale) * Math.sqrt(n) : 0);
+  const visto = scarto(somma(peggiore.casi.map((p) => p.R)), peggiore.casi.length);
+  const rnd = casuale(SEME);
+  const fascia = blocchi.map((b) => b.fascia);
+  let peggio = 0;
+  for (let g = 0; g < GIRI; g++) {
+    for (let i = fascia.length - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      [fascia[i], fascia[j]] = [fascia[j], fascia[i]];
+    }
+    const s = new Float64Array(gruppi.length);
+    const n = new Float64Array(gruppi.length);
+    for (let i = 0; i < blocchi.length; i++) { s[fascia[i]] += blocchi[i].s; n[fascia[i]] += blocchi[i].n; }
+    let minimo = Infinity;
+    for (let f = 0; f < gruppi.length; f++) minimo = Math.min(minimo, scarto(s[f], n[f]));
+    if (minimo <= visto + 1e-12) peggio++;
+  }
+  return (peggio + 1) / (GIRI + 1);
+}
+
 const IC = (valori, livello = 0.95) => intervallo(valori, { seme: SEME, giri: GIRI, livello });
 const valoriDi = (casi, f) => casi.map((p) => ({ giorno: giornoDi(p.entry_time), v: f(p) }));
 
@@ -178,17 +217,26 @@ export function calcolaDiagnosi({ posizioni, unita, candele, candele_tf, backtes
   const primaMs = candele.length ? candele[0][0] * 1000 : Infinity;
   const coperte = P.filter((p) => p.exit_time >= primaMs);
   // `exit_time` e' l'inizio della candela d'uscita: si riparte da quando e' finita.
-  const corsa = (p, su, giu, unitaPrezzo) => gara(candele, p, {
-    dopo_ms: p.exit_time + tfBt * 60_000, su, giu, unita: unitaPrezzo, max_candele, fine_ms: period.to_ms,
-  });
+  //
+  // Prima pero' si guarda la candela che contiene l'uscita. Se e' arrivata fino a `giu` ci e' arrivata
+  // DOPO l'uscita (prima c'era lo stop): contarla come «ancora viva» trasformerebbe stop certi in
+  // guadagni. Se l'entrata e' nella stessa candela l'ordine non si sa: `incerto` dice cosa rispondere.
+  const corsa = (p, su, giu, unitaPrezzo, incerto) => {
+    const dopo_ms = p.exit_time + tfBt * 60_000;
+    for (let i = Math.max(0, primaCandelaDa(candele, p.exit_time + 1) - 1); i < candele.length && candele[i][0] * 1000 < dopo_ms; i++) {
+      const [t, , h, l] = candele[i];
+      if ((p.side * ((p.side > 0 ? l : h) - p.entry_price)) / unitaPrezzo <= giu) return t * 1000 > p.entry_time ? 'giu' : incerto;
+    }
+    return gara(candele, p, { dopo_ms, su, giu, unita: unitaPrezzo, max_candele, fine_ms: period.to_ms });
+  };
 
   /**
    * `problema`: i numeri mostrano il difetto al netto dell'incertezza. `regge(v)`: il valore di una
    * meta' va nella stessa direzione. Il motivo deve stare in tutte e due, o resta un sospetto.
    */
-  const controllo = ({ key, cause, unit, n, value, baseline, ci = null, serveCi = true, halves = null, problema, regge, stabile, note = '', dopoUscita = false }) => {
+  const controllo = ({ key, cause, unit, n, value, baseline, ci = null, halves = null, problema, regge, stabile, note = '', dopoUscita = false }) => {
     let status;
-    if (n < CASI_MIN || !Number.isFinite(value) || (serveCi && ci === null)) status = 'insufficient';
+    if (n < CASI_MIN || !Number.isFinite(value) || ci === null) status = 'insufficient';
     else if (!problema) status = 'not_shown';
     else status = n >= CASI_CONFERMA && halves !== null && (stabile ?? halves.every(regge)) ? 'confirmed' : 'possible';
     if (status === 'confirmed' && dopoUscita && larghe) status = 'possible';
@@ -222,7 +270,7 @@ export function calcolaDiagnosi({ posizioni, unita, candele, candele_tf, backtes
   const tornate = piene
     .map((p) => {
       const perdita = p.side * (p.entry_price - p.exit_price);
-      return { ...p, esito: perdita > 0 ? corsa(p, 0, -2, perdita) : null };
+      return { ...p, esito: perdita > 0 ? corsa(p, 0, -2, perdita, null) : null };
     })
     .filter((p) => p.esito === 'su' || p.esito === 'giu');
   const torna = (p) => p.esito === 'su';
@@ -233,30 +281,41 @@ export function calcolaDiagnosi({ posizioni, unita, candele, candele_tf, backtes
   }));
 
   // ── Stop piu' largo, a parita' di soldi rischiati: quantita' divisa per k, quindi anche gli R ──
+  // Solo con un rischio costante: altrimenti 1R e' la perdita mediana, non lo stop di quel trade. E
+  // solo con un vantaggio dimostrato: la variazione si divide per il guadagno, che vicino a zero la
+  // fa esplodere.
+  const perche = unita.kind === 'atr' ? 'Lo stop non rischia sempre la stessa quota di capitale: il confronto non si fa.'
+    : ciEdge === null || ciEdge[0] <= 0 ? 'Il vantaggio della strategia non è dimostrato: il confronto non ha senso.' : '';
   for (const k of [1.5, 2]) {
     const delta = new Map();
-    if (target > 0) {
+    if (target > 0 && perche === '') {
       for (const p of piene) {
-        const esito = corsa(p, target, -k, p.d);
-        if (esito !== null) delta.set(p, (esito === 'su' ? target : esito === 'giu' ? -k : esito.aperta) - p.R);
+        const esito = corsa(p, target, -k, p.d, 'giu');
+        // Chi ha gia' perso piu' di k (un salto di prezzo) avrebbe perso lo stesso: non migliora.
+        if (esito !== null) delta.set(p, p.R <= -k ? 0 : (esito === 'su' ? target : esito === 'giu' ? -k : esito.aperta) - p.R);
       }
     }
+    const nuovo = (p) => (p.R + (delta.get(p) ?? 0)) / k;
     const cambio = (casi) => {
       const S = somma(casi.map((p) => p.R));
-      return S > 0 ? (S + somma(casi.map((p) => delta.get(p) ?? 0))) / k / S - 1 : null;
+      return S > 0 ? somma(casi.map(nuovo)) / S - 1 : null;
     };
-    const value = cambio(coperte);
+    const value = perche === '' ? cambio(coperte) : null;
+    // L'incertezza e' sulla differenza trade per trade; si divide per il guadagno medio solo per
+    // scriverla nella stessa unita' del valore.
+    const ciDiff = value === null ? null : IC(valoriDi(coperte, (p) => nuovo(p) - p.R));
+    const ci = ciDiff === null ? null : ciDiff.map((x) => x / mediaR(coperte));
     checks.push(controllo({
-      key: `wider_stop_${k * 100}`, cause: 'stop', unit: 'change', n: delta.size, value, baseline: 0, serveCi: false,
-      halves: inDue(coperte, cambio), problema: value > MIGLIORA_STOP, regge: (v) => v > 0, dopoUscita: true,
-      note: value === null && coperte.length ? 'La strategia non guadagna: il confronto non ha senso.' : '',
+      key: `wider_stop_${k * 100}`, cause: 'stop', unit: 'change', n: delta.size, value, baseline: 0, ci,
+      halves: value === null ? null : inDue(coperte, cambio), problema: ci !== null && ci[0] > 0 && value > MIGLIORA_STOP,
+      regge: (v) => v > 0, dopoUscita: true, note: coperte.length ? perche : '',
     }));
   }
 
   // ── Uscita: i pareggi dopo un buon guadagno sarebbero arrivati al target? ──
   const pareggi = !(target > 0) ? [] : coperte
     .filter((p) => Math.abs(p.R) < 0.25 && p.mfeR >= 0.5)
-    .map((p) => ({ ...p, esito: corsa(p, target, -1, p.d), caso: Math.min(1, Math.max(0, ((p.side * (p.exit_price - p.entry_price)) / p.d + 1) / (target + 1))) }))
+    .map((p) => ({ ...p, esito: corsa(p, target, -1, p.d, null), caso: Math.min(1, Math.max(0, ((p.side * (p.exit_price - p.entry_price)) / p.d + 1) / (target + 1))) }))
     .filter((p) => p.esito === 'su' || p.esito === 'giu');
   const caso = media(pareggi.map((p) => p.caso));
   const ciPari = IC(valoriDi(pareggi, (p) => (torna(p) ? 1 : 0)));
@@ -307,9 +366,10 @@ export function calcolaDiagnosi({ posizioni, unita, candele, candele_tf, backtes
     }
     const peggiore = buone.reduce((a, b) => (mediaR(b.casi) < mediaR(a.casi) ? b : a));
     const ci = IC(valoriDi(peggiore.casi, (p) => p.R), 1 - 0.05 / buone.length);
+    const caso = probabilitaPerCaso(buone, peggiore);
     checks.push(controllo({
       key, cause: 'timing', unit: 'R', n: peggiore.casi.length, value: mediaR(peggiore.casi), baseline: 0, ci,
-      halves: inDue(peggiore.casi, mediaR), problema: ci !== null && ci[1] < 0, regge: (v) => v < 0,
+      halves: inDue(peggiore.casi, mediaR), problema: ci !== null && ci[1] < 0 && caso < 0.025, regge: (v) => v < 0,
       note: `La peggiore di ${buone.length}: ${peggiore.label}`,
     }));
   }

@@ -167,6 +167,29 @@ test('nessuna candela oltre period_end esce dalla pagina', async () => {
   }
 });
 
+test('una candela che finisce dopo period_end resta nella pagina', async () => {
+  // Giornaliere che aprono alle 22:00: quella dell'ultimo giorno contiene il giorno riservato.
+  const p = pagina({ tf: 'D', storia: { D: INIZIO - 60 * GIORNO + 22 * 3_600_000 } });
+  const out = await leggi(p, 'D');
+  assert.ok(out.candele.length > 100);
+  assert.ok(out.candele.at(-1)[0] * 1000 + GIORNO <= FINE);
+});
+
+test('il grafico dichiara il timeframe nuovo ma ha ancora le candele di prima: si aspetta', async () => {
+  const p = pagina({ tf: '15', storia: { 15: INIZIO + 60 * GIORNO } });
+  const { evaluate } = p;
+  let vecchie = 0;
+  p.evaluate = async (c) => {
+    if (p.s.tf === '30' && vecchie < 2 && /isLoading/.test(c)) {
+      vecchie++;
+      p.s.tf = '15';
+      try { return { ...(await evaluate(c)), tf: '30', altre: false }; } finally { p.s.tf = '30'; }
+    }
+    return evaluate(c);
+  };
+  assert.equal((await leggi(p)).timeframe, '30');
+});
+
 test('una pagina che non carica piu non gira all infinito', async () => {
   const p = pagina({ tf: 'D', storia: { D: INIZIO - 10 * GIORNO } });
   p.s.caricate = 1;

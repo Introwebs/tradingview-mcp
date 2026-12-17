@@ -13,6 +13,10 @@
 /** Sotto questa dispersione le perdite piene valgono tutte la stessa quota di capitale. */
 const DISPERSIONE_MAX = 0.25;
 const PERIODO_ATR = 14;
+/** Con meno perdite piene di cosi' il rischio non si deduce: si tirerebbe a indovinare. */
+const PIENE_MIN = 10;
+/** Quante righe vicine nel tempo danno il valore del punto di un'entrata. */
+const VICINE = 25;
 
 export function quantile(ordinati, q) {
   if (!ordinati.length) return null;
@@ -39,11 +43,25 @@ function raggruppa(righe) {
  * Il valore di un punto, dai trade: sui future non e' 1. Il profitto di TradingView e' al netto delle
  * commissioni, quindi si rimettono: qui serve il movimento del prezzo, non il guadagno.
  */
+const puntoDi = (r) => Math.abs(r.pnl + (r.commission || 0)) / (r.qty * Math.abs(r.exit_price - r.entry_price));
 function valoreDelPunto(righe) {
-  const v = righe
-    .map((r) => Math.abs(r.pnl + (r.commission || 0)) / (r.qty * Math.abs(r.exit_price - r.entry_price)))
-    .filter(positivo);
+  const v = righe.map(puntoDi).filter(positivo);
   return v.length ? mediana(v) : null;
+}
+
+/**
+ * Lo stesso valore attorno a un momento: se lo strumento e' quotato in un'altra valuta cambia negli
+ * anni, e uno solo per tutta la storia sposterebbe gli stop. La mediana delle righe vicine, non la
+ * riga sola: su un movimento piccolo l'arrotondamento del profitto pesa troppo.
+ */
+function puntoNelTempo(righe) {
+  const v = righe.map((r) => [r.entry_time, puntoDi(r)]).filter(([, x]) => positivo(x)).sort((a, b) => a[0] - b[0]);
+  let i = 0;
+  return (t) => {                                   // va chiamata con `t` crescente
+    while (i < v.length && v[i][0] < t) i++;
+    const vicine = v.slice(Math.max(0, i - VICINE), i + VICINE + 1).map(([, x]) => x);
+    return vicine.length ? mediana(vicine) : null;
+  };
 }
 
 /**
@@ -117,26 +135,30 @@ function targetTipico(posizioni) {
 /**
  * @param righe `{ entry_time, entry_price, entry_id, side: 1|-1, exit_time, exit_price, exit_label, qty, pnl, runup, drawdown, commission }`, tempi in ms
  * @param candele `[time_sec, open, high, low, close]`, in ordine: servono solo a una strategia senza rischio costante
+ * @param candela_ms durata di una candela: con candele piu' larghe del backtest serve a non leggere quella ancora aperta all'entrata
  * @returns `{ posizioni, unita }`. Una posizione di cui non si conosce la distanza dello stop ha `d`, `R`, `mfeR`, `maeR` a null.
  */
-export function costruisciPosizioni(righe, { initial_capital, candele }) {
+export function costruisciPosizioni(righe, { initial_capital, candele, candela_ms = 1 }) {
   const pv = valoreDelPunto(righe);
+  const puntoA = puntoNelTempo(righe);
   const capitaleA = capitaleNelTempo(righe, initial_capital);
   const idEntrate = new Set(righe.map((r) => String(r.entry_id ?? '')).filter(Boolean));
 
   const posizioni = raggruppa(righe).map((gambe) => {
     const ultima = gambe.reduce((a, b) => (b.exit_time >= a.exit_time ? b : a));
-    const perUnita = (campo) => Math.max(0, ...gambe.map((g) => Math.abs(g[campo] || 0) / (g.qty * pv)).filter(Number.isFinite));
+    const punto = puntoA(gambe[0].entry_time);
+    const perUnita = (campo) => Math.max(0, ...gambe.map((g) => Math.abs(g[campo] || 0) / (g.qty * punto)).filter(Number.isFinite));
     return {
       entry_time: gambe[0].entry_time, exit_time: ultima.exit_time, side: gambe[0].side,
       entry_price: gambe[0].entry_price, exit_price: ultima.exit_price, exit_label: etichettaUscita(ultima, idEntrate),
       qty: gambe.reduce((s, g) => s + g.qty, 0), pnl: gambe.reduce((s, g) => s + g.pnl, 0),
-      gambe: gambe.length, capitale: capitaleA(gambe[0].entry_time), mfe: perUnita('runup'), mae: perUnita('drawdown'),
+      // Uno stop puo' chiudere piu' ordini insieme (TP1 e TP2): stessa uscita, piu' righe.
+      intera: gambe.every((g) => g.exit_time === ultima.exit_time), punto, capitale: capitaleA(gambe[0].entry_time), mfe: perUnita('runup'), mae: perUnita('drawdown'),
     };
   });
 
   // Le perdite piene: quelle chiuse in una volta sola, non le mezze perdite di chi e' uscito prima.
-  const perdite = posizioni.filter((p) => p.pnl < 0 && p.gambe === 1 && p.capitale > 0);
+  const perdite = posizioni.filter((p) => p.pnl < 0 && p.intera && p.capitale > 0);
   const quote = ordina(perdite.map((p) => -p.pnl / p.capitale));
   const soglia = quote.length ? quantile(quote, 0.9) / 2 : null;
   const piene = perdite.filter((p) => -p.pnl / p.capitale >= soglia);
@@ -146,14 +168,14 @@ export function costruisciPosizioni(righe, { initial_capital, candele }) {
 
   let kind = null;
   let distanza = () => null;
-  if (positivo(pv) && piene.length) {
+  if (positivo(pv) && piene.length >= PIENE_MIN) {
     if (dispersione <= DISPERSIONE_MAX) {
       kind = 'risk';
-      distanza = (p) => (rischio * p.capitale) / (p.qty * pv);
+      distanza = (p) => (rischio * p.capitale) / (p.qty * p.punto);
     } else {
       const atr = atrPerCandela(candele);
-      // L'ultima candela cominciata PRIMA dell'entrata: quella dell'entrata non e' ancora finita.
-      const atrA = (p) => atr[primaCandelaDa(candele, p.entry_time) - 1] ?? null;
+      // L'ultima candela gia' FINITA all'entrata: quella aperta contiene prezzi venuti dopo.
+      const atrA = (p) => atr[primaCandelaDa(candele, p.entry_time - candela_ms + 1) - 1] ?? null;
       const multipli = piene.map((p) => Math.abs(p.exit_price - p.entry_price) / atrA(p)).filter(positivo);
       if (multipli.length) {
         const k = mediana(multipli);
@@ -163,10 +185,10 @@ export function costruisciPosizioni(righe, { initial_capital, candele }) {
     }
   }
 
-  const finite = posizioni.map(({ gambe, capitale, mfe, mae, ...p }) => {
-    const d = distanza({ ...p, capitale });
+  const finite = posizioni.map(({ intera, punto, capitale, mfe, mae, ...p }) => {
+    const d = distanza({ ...p, capitale, punto });
     const ok = positivo(d);
-    return { ...p, d: ok ? d : null, R: ok ? p.pnl / (d * p.qty * pv) : null, mfeR: ok ? mfe / d : null, maeR: ok ? -mae / d : null };
+    return { ...p, d: ok ? d : null, R: ok ? p.pnl / (d * p.qty * punto) : null, mfeR: ok ? mfe / d : null, maeR: ok ? -mae / d : null };
   });
 
   return {

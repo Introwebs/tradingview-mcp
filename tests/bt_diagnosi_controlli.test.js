@@ -114,7 +114,7 @@ test('il prezzo torna sempre dopo lo stop: stop_recovery e stop piu largo confir
   // Tutte le perdite diventano +3R: ((300 × 3) / 1,5) / S − 1, con S = 135 × 3 − 165.
   assert.ok(Math.abs(controllo(out, 'wider_stop_150').value - (900 / 1.5 / 240 - 1)) < 1e-6);
   assert.equal(controllo(out, 'wider_stop_150').status, 'confirmed');
-  assert.equal(controllo(out, 'wider_stop_150').ci, null);
+  assert.ok(controllo(out, 'wider_stop_150').ci[0] > 0);
 });
 
 test('candele piu larghe del backtest: i controlli sul dopo-uscita si fermano a possible', () => {
@@ -194,4 +194,61 @@ test('senza unita di rischio tutti i controlli sono insufficient', () => {
 test('uscite numerate una per una: si contano insieme, TP1 e TP2 restano distinti', () => {
   const out = fai(serie(400, (i) => ({ exit_label: i % 4 === 0 ? `ENTRY_${i}` : i % 2 ? 'TP1' : 'TP2' })));
   assert.deepEqual(out.tables.find((t) => t.key === 'exits').rows.map((r) => [r.label, r.n]), [['TP1', 200], ['ENTRY', 100], ['TP2', 100]]);
+});
+
+test('la candela d uscita gia oltre lo stop largo: la perdita resta una perdita', () => {
+  const { posizioni, candele } = rimbalzo(300);
+  // Candele da 1 ora su un backtest a 15 minuti: l'uscita e' dentro la candela, che scende a -1,8R.
+  const da = candele[0][0] * 1000;
+  for (const p of posizioni.filter((x) => x.R < 0)) candele[(p.exit_time - da) / ORA][3] = 30_000 - 90;
+  const out = fai(posizioni, { candele, candele_tf: '60', backtest_tf: '15' });
+  // Nessuna perdita si salva: 135 × 3 − 165 × 1,5, diviso 1,5.
+  assert.ok(Math.abs(controllo(out, 'wider_stop_150').value - ((405 - 247.5) / 1.5 / 240 - 1)) < 1e-6);
+  assert.equal(controllo(out, 'wider_stop_150').status, 'not_shown');
+  assert.ok(controllo(out, 'wider_stop_200').value > 0);
+});
+
+test('entrata dentro la candela d uscita: il peggio per lo stop largo, caso scartato per il ritorno', () => {
+  const { posizioni, candele } = rimbalzo(300);
+  const da = candele[0][0] * 1000;
+  const stessa = posizioni.map((p) => ({ ...p, entry_time: p.exit_time }));
+  for (const p of stessa.filter((x) => x.R < 0)) candele[(p.exit_time - da) / ORA][3] = 30_000 - 110;
+  const out = fai(stessa, { candele, candele_tf: '60', backtest_tf: '15' });
+  assert.equal(controllo(out, 'stop_recovery').n, 0);
+  assert.ok(controllo(out, 'wider_stop_200').value < 0);
+});
+
+test('una perdita gia oltre lo stop largo non migliora', () => {
+  const posizioni = serie(300, (i) => ({ entry_time: INIZIO + i * GIORNO, R: vince(i, 0.6) ? 3 : -2.5 }));
+  const candele = candeleFerme(300 * 24 + 72, { ampiezza: 2, prezzo: 29_800 });
+  const w = controllo(fai(posizioni, { candele, candele_tf: '60', unita: UNITA }), 'wider_stop_150');
+  assert.ok(Math.abs(w.value - (1 / 1.5 - 1)) < 1e-6, String(w.value));
+});
+
+test('stop piu largo: senza un vantaggio dimostrato o senza rischio costante non si giudica', () => {
+  const { posizioni, candele } = rimbalzo(300);
+  const zero = posizioni.map((p, i) => (p.R > 0 ? { ...p, R: 1.25 } : p));
+  assert.equal(controllo(fai(zero, { candele, candele_tf: '60' }), 'wider_stop_150').status, 'insufficient');
+  const atr = controllo(fai(posizioni, { candele, candele_tf: '60', unita: { ...UNITA, kind: 'atr' } }), 'wider_stop_150');
+  assert.equal(atr.status, 'insufficient');
+  assert.match(atr.note, /stop/);
+});
+
+/** Trade senza vantaggio: vince `rr` con probabilita' 1/(rr+1). Casuale con seme. */
+function senzaVantaggio(seme, perOra, rr) {
+  let a = seme * 7919 + 1;
+  const rnd = () => { a = (a * 1103515245 + 12345) % 2147483648; return a / 2147483648; };
+  return serie(perOra * 24, (i) => ({ entry_time: INIZIO + Math.floor(i / 24) * GIORNO + (i % 24) * ORA, R: rnd() < 1 / (rr + 1) ? rr : -1 }));
+}
+
+test('fascia peggiore: senza vantaggio i falsi allarmi restano rari', () => {
+  let falsi = 0;
+  for (let k = 1; k <= 40; k++) if (['confirmed', 'possible'].includes(controllo(fai(senzaVantaggio(k, 35, 5)), 'hour').status)) falsi++;
+  assert.ok(falsi <= 4, `${falsi} falsi allarmi su 40`);
+});
+
+test('una strategia che perde ovunque allo stesso modo non ha un momento da togliere', () => {
+  const out = fai(serie(2400, (i) => ({ entry_time: INIZIO + Math.floor(i / 8) * GIORNO + (i % 8) * ORA, R: vince(i, 0.2) ? 1 : -1 })));
+  assert.equal(controllo(out, 'edge').status, 'confirmed');
+  assert.equal(controllo(out, 'hour').status, 'not_shown');
 });

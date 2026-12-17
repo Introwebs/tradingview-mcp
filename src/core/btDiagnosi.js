@@ -11,7 +11,7 @@ import { setTimeframe as realSetTimeframe } from './chart.js';
 import { applyBacktest as realApplyBacktest } from './btApply.js';
 import { leggiTradeDelPeriodo, leggiCandele } from './btDiagnosiDati.js';
 import { costruisciPosizioni } from './btDiagnosiPosizioni.js';
-import { calcolaDiagnosi } from './btDiagnosiControlli.js';
+import { calcolaDiagnosi, minutiDi } from './btDiagnosiControlli.js';
 
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const GIORNO_MS = 86_400_000;
@@ -55,7 +55,7 @@ export async function diagnostica({ analysis_id, backtest_id, command_id = null 
   }
 
   await nota('Calcolo i controlli');
-  const { posizioni, unita } = costruisciPosizioni(report.righe, { initial_capital: Number(bt.initial_capital), candele: letto.candele });
+  const { posizioni, unita } = costruisciPosizioni(report.righe, { initial_capital: Number(bt.initial_capital), candele: letto.candele, candela_ms: (minutiDi(letto.timeframe) ?? 0) * 60_000 || 1 });
   const { split_at_ms, checks, tables } = calcolaDiagnosi({
     posizioni, unita, period, backtest_tf: tf, candele_tf: letto.timeframe,
     // Candele che non coprono il periodo: cosa succede dopo l'uscita si saprebbe solo per gli ultimi trade.

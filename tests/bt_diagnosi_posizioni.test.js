@@ -83,3 +83,51 @@ test('l uscita puo portare l id di un altra entrata, o essere l entrata opposta'
   const righe = sintetici({ n: 4 }).map((r, i) => ({ ...r, entry_id: `ENTRY_${i}`, exit_label: i < 2 ? `BE_ENTRY_${3 - i}` : `ENTRY_${3 - i}` }));
   assert.deepEqual(costruisciPosizioni(righe, CAP).posizioni.map((p) => p.exit_label), ['BE', 'BE', 'Entrata opposta', 'Entrata opposta']);
 });
+
+test('uno stop pieno scritto su due righe definisce il rischio come uno su una riga', () => {
+  // Strategia con TP1 e TP2: ogni stop chiude due ordini insieme. Piu' qualche chiusura piccola a segnale.
+  const righe = sintetici({ n: 300 }).flatMap((r, i) => {
+    if (r.pnl >= 0) return [r];
+    if (i % 10 === 1) return [{ ...r, pnl: r.pnl * 0.3, exit_price: r.entry_price + (r.exit_price - r.entry_price) * 0.3 }];
+    const meta = { ...r, qty: r.qty / 2, pnl: r.pnl / 2, runup: r.runup / 2, drawdown: r.drawdown / 2 };
+    return [meta, { ...meta, exit_label: 'SL2' }];
+  });
+  const { posizioni, unita } = costruisciPosizioni(righe, CAP);
+  assert.equal(unita.kind, 'risk');
+  vicino(unita.risk_pct, 0.002, 1e-4);
+  vicino(posizioni.find((p) => p.pnl < 0 && p.exit_label === 'SL2').R, -1, 0.03);
+});
+
+test('meno di dieci perdite piene non bastano a dedurre il rischio', () => {
+  assert.equal(costruisciPosizioni(sintetici({ n: 12, quotaVinte: 0.5 }), CAP).unita.kind, null);
+});
+
+test('valore del punto che cambia nel tempo (altra valuta): la distanza dello stop resta giusta', () => {
+  let capitale = 100_000;
+  const righe = Array.from({ length: 600 }, (_, i) => {
+    const prezzo = 105 + (55 * i) / 600;
+    const side = i % 2 ? 1 : -1;
+    const r = i % 10 < 3 ? 3 : -1;
+    const qty = (capitale * 0.002) / (0.3 / prezzo);
+    const pnl = (r * 0.3 * qty) / prezzo;
+    capitale += pnl;
+    const entry_time = INIZIO + i * 6 * ORA;
+    return { entry_time, entry_price: prezzo, entry_id: 'E', side, exit_time: entry_time + ORA, exit_price: prezzo + side * r * 0.3, exit_label: 'x', qty, pnl, runup: 0, drawdown: 0, commission: 0 };
+  });
+  const { posizioni } = costruisciPosizioni(righe, CAP);
+  vicino(posizioni[0].d, 0.3, 0.01);
+  vicino(posizioni.at(-1).d, 0.3, 0.01);
+});
+
+test('unita atr: conta solo una candela gia finita all entrata', () => {
+  // Candele da 4 ore, entrata due ore dopo l'inizio di una candela enorme: quella non si guarda.
+  const candele = candeleFerme(200).map(([t, ...x], i) => [(INIZIO - 400 * ORA) / 1000 + i * 4 * 3600, ...x]);
+  const righe = sintetici({ qtyFissa: 2 }).map((r, i) => ({ ...r, entry_time: r.entry_time + 2 * ORA, exit_time: r.exit_time + 2 * ORA }));
+  const k = candele.findIndex((x) => x[0] * 1000 === INIZIO);
+  assert.ok(k > 0);
+  const base = costruisciPosizioni(righe, { ...CAP, candele, candela_ms: 4 * ORA }).posizioni[0].d;
+  const enorme = candele.map((x, i) => (i === k ? [x[0], x[1], 40_000, 20_000, x[4]] : x));
+  const con = costruisciPosizioni(righe, { ...CAP, candele: enorme, candela_ms: 4 * ORA });
+  // Cambia la scala comune, non la candela letta: il rapporto fra la prima e una senza ATR gonfio resta minore.
+  assert.ok(con.posizioni[0].d < con.posizioni[3].d, `${base} ${con.posizioni[0].d}`);
+});

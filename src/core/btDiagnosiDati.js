@@ -89,7 +89,8 @@ const SERIE = `var chart = window.TradingViewApi._activeChartWidgetWV.value();
  * Le candele piu' fini che coprono tutto il periodo, dal timeframe del backtest in su. TradingView ne
  * tiene circa 20.000: a 15 minuti sono un anno, a 1 ora piu' di sei.
  *
- * @param {number} to_ms escluso: nessuna candela che comincia da li' in poi esce dalla pagina
+ * @param {number} to_ms escluso: esce dalla pagina solo una candela FINITA entro li'. Una che comincia prima e
+ *   finisce dopo porterebbe fuori prezzi del periodo riservato
  * @returns `{ candele, timeframe, from, to, copre }` (from/to in ms, null senza candele). `copre` e'
  *   false quando nemmeno il timeframe piu' lungo arriva all'inizio: allora e' quello con piu' storia.
  */
@@ -101,7 +102,14 @@ export async function leggiCandele({ evaluate = realEvaluate, setTimeframe = rea
       ${SERIE}
       var n = b.size(); var v = n ? b.valueAt(b.firstIndex()) : null;
       var altre = true; try { altre = ms.requestMoreDataAvailable(); } catch (e) {}
-      return { tf: String(chart.resolution()), n: n, prima: v ? v[0] : null, carica: ms.isLoading(), altre: altre };
+      // La distanza minima fra le ultime candele: subito dopo un cambio di timeframe il grafico puo'
+      // dichiarare quello nuovo con in pancia ancora le candele di prima, piu' strette.
+      var passo = null;
+      for (var i = Math.max(b.firstIndex(), b.lastIndex() - 50); n && i < b.lastIndex(); i++) {
+        var x = b.valueAt(i), y = b.valueAt(i + 1);
+        if (x && y && (passo === null || y[0] - x[0] < passo)) passo = y[0] - x[0];
+      }
+      return { tf: String(chart.resolution()), passo: passo, n: n, prima: v ? v[0] : null, carica: ms.isLoading(), altre: altre };
     })()`);
   const copreDa = (s) => s.prima !== null && s.prima * 1000 <= from_ms + TOLLERANZA_MS;
 
@@ -111,7 +119,7 @@ export async function leggiCandele({ evaluate = realEvaluate, setTimeframe = rea
     let prima = -1;
     for (;;) {
       const s = await stato();
-      const pronto = s && minutiDi(s.tf) === minutiDi(tf) && s.n > 0 && !s.carica;
+      const pronto = s && minutiDi(s.tf) === minutiDi(tf) && !(s.passo !== null && s.passo < minutiDi(tf) * 60 * 0.9) && s.n > 0 && !s.carica;
       if (pronto && (copreDa(s) || !s.altre)) return s;
       fermi = pronto && s.n !== prima ? 0 : fermi + 1;
       if (fermi >= GIRI_FERMI) return pronto ? s : { prima: null };
@@ -129,7 +137,7 @@ export async function leggiCandele({ evaluate = realEvaluate, setTimeframe = rea
       var o = [];
       for (var i = b.firstIndex(); i <= b.lastIndex(); i++) {
         var v = b.valueAt(i);
-        if (v && v[0] >= ${(from_ms - PRIMA_MS) / 1000} && v[0] < ${to_ms / 1000}) o.push([v[0], v[1], v[2], v[3], v[4]]);
+        if (v && v[0] >= ${(from_ms - PRIMA_MS) / 1000} && v[0] + ${minutiDi(tf) * 60} <= ${to_ms / 1000}) o.push([v[0], v[1], v[2], v[3], v[4]]);
       }
       return { candele: o };
     })()`);
