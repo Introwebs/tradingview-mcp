@@ -72,3 +72,14 @@ test('senza perdite piene o senza candele per l ATR: unita null', () => {
 test('il target tipico di una strategia a RR 3 e 3', () => {
   vicino(costruisciPosizioni(sintetici({ rr: 3 }), CAP).unita.typical_target, 3, 0.02);
 });
+
+test('l id dell entrata esce dall etichetta d uscita: SL_ENTRY_7 e SL', () => {
+  const righe = sintetici({ n: 4 }).map((r, i) => ({ ...r, entry_id: `ENTRY_${i}`, exit_label: `SL_ENTRY_${i}` }));
+  assert.deepEqual([...new Set(costruisciPosizioni(righe, CAP).posizioni.map((p) => p.exit_label))], ['SL']);
+});
+
+test('l uscita puo portare l id di un altra entrata, o essere l entrata opposta', () => {
+  // TradingView chiude in ordine d'arrivo: l'uscita «BE_ENTRY_3» puo' chiudere l'entrata ENTRY_2.
+  const righe = sintetici({ n: 4 }).map((r, i) => ({ ...r, entry_id: `ENTRY_${i}`, exit_label: i < 2 ? `BE_ENTRY_${3 - i}` : `ENTRY_${3 - i}` }));
+  assert.deepEqual(costruisciPosizioni(righe, CAP).posizioni.map((p) => p.exit_label), ['BE', 'BE', 'Entrata opposta', 'Entrata opposta']);
+});

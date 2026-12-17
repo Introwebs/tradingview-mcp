@@ -127,9 +127,20 @@ const righeDi = (gruppi) => gruppi.map(({ label, casi }) => ({
   label: String(label), n: casi.length, r_mean: tondo(media(casi.map((p) => p.R))), r_total: tondo(somma(casi.map((p) => p.R))),
 }));
 
-/** Al massimo 30 righe: le etichette d'uscita le scrive la strategia e possono essere centinaia. */
+/**
+ * Al massimo 30 righe: le etichette d'uscita le scrive la strategia e possono essere una per trade
+ * («ENTRY_4012» chiude l'entrata opposta). Quelle rare perdono il numero e si contano insieme; un
+ * «TP1» usato spesso resta distinto da «TP2».
+ */
 function fasceUscita(posizioni) {
-  const tutte = fasce(posizioni, (p) => String(p.exit_label || 'Senza nome').slice(0, 60)).sort((a, b) => b.casi.length - a.casi.length);
+  const volte = new Map();
+  for (const p of posizioni) volte.set(p.exit_label, (volte.get(p.exit_label) || 0) + 1);
+  const nome = (p) => {
+    const t = String(p.exit_label || '');
+    const pulita = volte.get(p.exit_label) >= CASI_MIN ? t : t.replace(/[\s_#\-]*\d+/g, '');
+    return (pulita || t || 'Senza nome').slice(0, 60);
+  };
+  const tutte = fasce(posizioni, nome).sort((a, b) => b.casi.length - a.casi.length);
   if (tutte.length <= 30) return tutte;
   return [...tutte.slice(0, 29), { label: 'Altre', casi: tutte.slice(29).flatMap((f) => f.casi) }];
 }
@@ -147,7 +158,7 @@ function fasceStop(posizioni) {
 
 /**
  * @param period `{ from_ms, to_ms }`, `to_ms` escluso: nessuna gara guarda una candela che comincia da li' in poi
- * @returns `{ checks, tables }`, pronti per la piattaforma: solo numeri finiti o null
+ * @returns `{ split_at_ms, checks, tables }`, pronti per la piattaforma: solo numeri finiti o null
  */
 export function calcolaDiagnosi({ posizioni, unita, candele, candele_tf, backtest_tf, period }) {
   const P = unita.kind === null ? [] : posizioni.filter((p) => Number.isFinite(p.R));
@@ -305,6 +316,7 @@ export function calcolaDiagnosi({ posizioni, unita, candele, candele_tf, backtes
 
   const anni = fasce(P, (p) => String(new Date(p.entry_time).getUTCFullYear())).slice(-30);
   return {
+    split_at_ms: P.length ? meta : null,
     checks,
     tables: [
       { key: 'exits', rows: righeDi(fasceUscita(P)) },

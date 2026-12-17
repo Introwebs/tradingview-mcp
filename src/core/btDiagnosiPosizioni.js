@@ -46,6 +46,21 @@ function valoreDelPunto(righe) {
   return v.length ? mediana(v) : null;
 }
 
+/**
+ * Il nome dell'uscita senza l'id dell'entrata: «SL_ENTRY_12» e' «SL». Chi numera le entrate numera
+ * anche le uscite, e l'id puo' essere quello di un'ALTRA entrata: TradingView chiude in ordine
+ * d'arrivo. Un'uscita che e' solo l'id di un'entrata e' il segnale contrario che ha girato il trade.
+ */
+function etichettaUscita(r, idEntrate) {
+  const testo = String(r.exit_label ?? '');
+  if (idEntrate.has(testo)) return 'Entrata opposta';
+  for (let i = 1; i < testo.length; i++) {
+    const netta = idEntrate.has(testo.slice(i)) ? testo.slice(0, i) : idEntrate.has(testo.slice(0, i)) ? testo.slice(i) : null;
+    if (netta !== null) return netta.replace(/^[\s_:\-|]+|[\s_:\-|]+$/g, '') || testo;
+  }
+  return testo;
+}
+
 /** Capitale all'entrata: quello iniziale piu' le righe gia' chiuse in quel momento. */
 function capitaleNelTempo(righe, iniziale) {
   const chiuse = [...righe].sort((a, b) => a.exit_time - b.exit_time);
@@ -107,13 +122,14 @@ function targetTipico(posizioni) {
 export function costruisciPosizioni(righe, { initial_capital, candele }) {
   const pv = valoreDelPunto(righe);
   const capitaleA = capitaleNelTempo(righe, initial_capital);
+  const idEntrate = new Set(righe.map((r) => String(r.entry_id ?? '')).filter(Boolean));
 
   const posizioni = raggruppa(righe).map((gambe) => {
     const ultima = gambe.reduce((a, b) => (b.exit_time >= a.exit_time ? b : a));
     const perUnita = (campo) => Math.max(0, ...gambe.map((g) => Math.abs(g[campo] || 0) / (g.qty * pv)).filter(Number.isFinite));
     return {
       entry_time: gambe[0].entry_time, exit_time: ultima.exit_time, side: gambe[0].side,
-      entry_price: gambe[0].entry_price, exit_price: ultima.exit_price, exit_label: ultima.exit_label,
+      entry_price: gambe[0].entry_price, exit_price: ultima.exit_price, exit_label: etichettaUscita(ultima, idEntrate),
       qty: gambe.reduce((s, g) => s + g.qty, 0), pnl: gambe.reduce((s, g) => s + g.pnl, 0),
       gambe: gambe.length, capitale: capitaleA(gambe[0].entry_time), mfe: perUnita('runup'), mae: perUnita('drawdown'),
     };

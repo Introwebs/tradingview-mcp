@@ -190,3 +190,8 @@ test('senza unita di rischio tutti i controlli sono insufficient', () => {
   const out = fai(senza, { unita: { kind: null, risk_pct: null, dispersion: null, point_value: null, typical_target: null } });
   for (const k of out.checks) assert.equal(k.status, 'insufficient', k.key);
 });
+
+test('uscite numerate una per una: si contano insieme, TP1 e TP2 restano distinti', () => {
+  const out = fai(serie(400, (i) => ({ exit_label: i % 4 === 0 ? `ENTRY_${i}` : i % 2 ? 'TP1' : 'TP2' })));
+  assert.deepEqual(out.tables.find((t) => t.key === 'exits').rows.map((r) => [r.label, r.n]), [['TP1', 200], ['ENTRY', 100], ['TP2', 100]]);
+});
