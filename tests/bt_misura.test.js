@@ -28,6 +28,7 @@ function scena({
   const log = [];
   const segni = new Map();
   const p = { run: { id: 9, status: run, attempts: 0 }, campagna: { status: 'explored', outcome: null, measure: null, ...campagna }, symbol: contesto.symbol, entity: 'ent1', proprieta: null, finalized: [] };
+  const sulGrafico = () => (p.studiAdesso ?? studi ?? [{ id: p.entity, name: 'S' }]);
   const daFare = () => p.campagna.status === 'explored' && p.run.status === 'pending';
   const chiudi = (failure) => { p.run.status = 'failed'; Object.assign(p.campagna, { status: 'closed', outcome: 'not_measured', measure: { backtest_id: null, failure, zero_cost: true, conditions_read: true } }); };
   const misurata = () => { p.run.status = 'done'; Object.assign(p.campagna, { status: 'completed', outcome: 'measured', measure: { backtest_id: 77, failure: null, zero_cost: true, conditions_read: true } }); };
@@ -48,7 +49,7 @@ function scena({
       input_set: [], input_config: config, expected_version: { ...VERSIONE, load: true },
     }),
     listRuns: async (_s, st) => (p.run.status === st ? [{ id: 9 }] : []),
-    reclaimRun: async () => { log.push('in coda'); p.run.status = 'pending'; },
+    reclaimRun: async () => { log.push('in coda'); p.run.status = 'pending'; return {}; },
     markRunning: async () => { p.run.status = 'running'; p.run.attempts += 1; },
     markFailed: async (_id, e) => { chiudi(e); return { data: { status: 'failed' } }; },
     sendMeasurement: async (_id, properties) => { log.push('proprieta'); p.proprieta = properties; return { ok: true }; },
@@ -59,13 +60,14 @@ function scena({
   const deps = {
     api,
     preparaTradingView: async () => { log.push('prepara'); return { ok: true }; },
-    getChartState: async () => ({ symbol: p.symbol, resolution: tv.stato.timeframe, studies: studi ?? [{ id: p.entity, name: 'S' }] }),
+    getChartState: async () => ({ symbol: p.symbol, resolution: tv.stato.timeframe, studies: sulGrafico() }),
+    elencoStudi: async () => sulGrafico().map((x) => ({ strategia: true, ...x })),
     verificaVersione: async () => { log.push('versione'); return { script_id: 'USER;a', tv_version: '3.0', ...(p.entity === 'ent2' ? { ok: true } : versione) }; },
     caricaVersione: async (a) => {
       log.push('carica');
       if (!carica) return { ok: false, motivo: 'non è fra quelle salvate' };
-      p.entity = 'ent2'; segni.set('ent2', a.riferimento ?? null); tv.cambiaVersione(1, 0);
-      return { ok: true, entity_id: 'ent2', tv_version: '2.0' };
+      p.entity = 'ent2'; p.studiAdesso = [{ id: 'ent2', name: 'S' }]; p.carico = a; segni.set('ent2', a.riferimento ?? null); tv.cambiaVersione(1, 0);
+      return { ok: true, entity_id: 'ent2', tv_version: '2.0', ...(!a.entity_id && { proprieta_default: true }) };
     },
     ensureVisibleFor: async () => ({ found: true, wasHidden: false, visible: true }), setStrategyVisibility: async () => true,
     ensureTesterPanel: async () => ({ ok: true }),
@@ -171,6 +173,58 @@ test('nessun valore leggibile (studio compromesso): non ci si scrive sopra', asy
   intoccata(s);
 });
 
+test('valore di adesso non leggibile: non ci si scrive sopra; vuoto con default vuoto va bene', async () => {
+  const con = (in_0) => ({ leggiDefault: async () => ({ in_0, in_1: { def: 'Trail', val: 'Trail' } }) });
+  const s = scena();
+  const r = await s.via(con({ def: 2 }));
+  assert.match(r.error, /^strategy_default_unreadable: .*Stop/);
+  assert.deepEqual(scritti(s.log), []);
+  intoccata(s);
+  const v = scena();
+  assert.equal((await v.via(con({ def: '' }))).ok, true);
+  assert.deepEqual(scritti(v.log), []);
+});
+
+test('un\'altra strategia sul grafico, con o senza la sua: rifiuto prima di toccare qualcosa', async () => {
+  for (const studi of [[{ id: 'ent1', name: 'S' }, { id: 'x', name: 'Altra' }], [{ id: 'x', name: 'Altra' }]]) {
+    const s = scena({ studi, carica: true });
+    const r = await s.via();
+    assert.equal(r.classe, 'configurazione');
+    assert.match(r.error, /^strategy_ambiguous: .*«S».*«Altra»/);
+    assert.deepEqual(s.log, ['stato']);
+    intoccata(s);
+  }
+  // Un indicatore non conta.
+  assert.equal((await scena({ studi: [{ id: 'ent1', name: 'S' }, { id: 'i', name: 'RSI', strategia: false }] }).via()).ok, true);
+});
+
+test('dopo il carico ne resta piu\' di una: ci si ferma prima degli input', async () => {
+  const s = scena({ versione: { ok: false }, carica: true });
+  const { caricaVersione } = s.deps;
+  const r = await s.via({ caricaVersione: async (a) => { const c = await caricaVersione(a); s.p.studiAdesso.push({ id: 'ent1', name: 'S' }); return c; } });
+  assert.match(r.error, /^strategy_ambiguous: /);
+  assert.deepEqual(scritti(s.log), []);
+  intoccata(s);
+});
+
+test('grafico vuoto: la strategia si aggiunge, si misura, e si dice che le Proprieta\' sono del codice', async () => {
+  for (const cieco of [false, true]) {
+    const s = scena({ studi: [], carica: true, valori: { ...DEFAULT, in_3: 10000, in_4: 0 } });
+    // Cieco: il tester si legge solo da quando il pannello si apre, col report gia' arrivato.
+    const r = await s.vera(cieco ? {
+      preparaTradingView: async () => { s.log.push('prepara'); await s.tv.sleep(8000); return { ok: true }; },
+      readDeepState: async () => (s.log.includes('prepara') ? s.tv.readDeepState() : { found: false }),
+    } : {});
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual([s.p.carico.nome, s.p.carico.version_id, s.p.carico.entity_id], ['S', 16, undefined]);
+    assert.equal(r.metrics.proprieta_default, true);
+    assert.ok(s.log.indexOf('carica') < s.log.indexOf('prepara'), 'il tester si apre solo con una strategia');
+    assert.equal(s.p.finalized.length, 1);
+  }
+  const no = await scena({ studi: [] }).via();
+  assert.match(no.error, /^strategy_not_on_chart: .*non è fra quelle salvate.*crea uno script nuovo/);
+});
+
 test('un default che TradingView non applica: inputs_not_applied col nome', async () => {
   const s = scena({ valori: { ...DEFAULT, in_1: 'Classic', in_3: 10000 } });
   const r = await s.via({ setInputs: async () => ({ updated_inputs: { in_1: 'Trail' }, missing: [] }) });
@@ -181,7 +235,7 @@ test('un default che TradingView non applica: inputs_not_applied col nome', asyn
 
 test('nessuna strategia, due uguali, o in errore: configurazione', async () => {
   const casi = {
-    strategy_not_on_chart: { studi: [{ id: 'x', name: 'Altra' }] },
+    strategy_not_on_chart: { studi: [] },
     strategy_ambiguous: { studi: [{ id: 'a', name: 'S' }, { id: 'b', name: 'S' }] },
     strategy_in_error: { studi: [{ id: 'ent1', name: 'S', error: 'runtime' }] },
   };
@@ -400,4 +454,49 @@ test('client: Proprieta\' con l\'esito del server, progetto per id', async () =>
   const r = await api.sendMeasurement(3, { 'Margin Long': 1 });
   assert.deepEqual([r.ok, r.reason_code], [false, 'measure_closed']);
   assert.deepEqual(chiamate, [['GET', 'https://a.test/api/v1/projects/4', undefined], ['POST', 'https://a.test/api/v1/campaigns/3/measurement', '{"properties":{"Margin Long":1}}']]);
+});
+
+// ── Giro di correzioni 1 ─────────────────────────────────────────────────────────────────────────
+
+test('dal vivo finto: stesso ticker su un\'altra borsa → si passa a quella della campagna', async () => {
+  const s = scena({ contesto: { symbol: 'FX:DJI', timeframe: '5' } });
+  const r = await s.vera();
+  assert.equal(r.ok, true, r.error);
+  assert.equal(s.p.symbol, 'TVC:DJI');
+  const f = scena({ contesto: { symbol: 'FX:DJI', timeframe: '5' } });
+  const fermo = await f.vera({ setSymbol: async () => {} });
+  assert.match(fermo.error, /^symbol_not_applied: /);
+  intoccata(f);
+});
+
+test('dal vivo finto: TradingView cade a misura iniziata → in coda, ambiente, e la ripresa riesce', async () => {
+  const s = scena();
+  const r = await s.vera({ captureScreenshot: async () => { assert.equal(s.p.run.status, 'running'); throw new Error('WebSocket connection closed'); } });
+  assert.equal(r.classe, 'ambiente');
+  assert.match(r.error, /^tradingview_unreachable: .*riprendi la campagna/);
+  intoccata(s);
+  assert.equal((await s.vera()).ok, true);
+  assert.equal(s.p.finalized.length, 1);
+});
+
+test('dal vivo finto: finalize riuscito e risposta persa → il risultato, un backtest solo', async () => {
+  const s = scena();
+  const { finalize } = s.deps.api;
+  s.deps.api.finalize = async (...a) => { await finalize(...a); throw new Error('POST /x → fetch failed'); };
+  const r = await s.vera();
+  assert.deepEqual([r.ok, r.backtest_id, s.p.finalized.length], [true, 77, 1]);
+});
+
+test('causa non riconosciuta a campagna aperta: ambiente, si riprende', async () => {
+  const pagina = scena();
+  const r = await pagina.via({ elencoStudi: async () => { throw new Error('JS evaluation error: TypeError: x is undefined'); } });
+  assert.equal(r.classe, 'ambiente');
+  assert.match(r.error, /^runtime_error: .*riprendi la campagna/);
+  intoccata(pagina);
+  const lista = await scena().via({ elencoStudi: async () => null });
+  assert.deepEqual([lista.classe, lista.error.split(':')[0]], ['ambiente', 'tradingview_unreachable']);
+  // bt_grind salta una run che non riesce a leggere: nessuna riga, nessun fermo.
+  const saltata = scena();
+  const s = await saltata.via({ grindSession: async () => ({ rows: [], stopped_reason: null }) });
+  assert.deepEqual([s.classe, s.error.split(':')[0]], ['ambiente', 'not_measured']);
 });

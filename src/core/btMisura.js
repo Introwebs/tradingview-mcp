@@ -31,9 +31,9 @@ import { applicaContestoRun, leggiMetricheEffettive, rileggiFinoACambio, fpNotoO
 import { classifyInputs, buildInputsPayload } from './btInputs.js';
 import { resolveStrategyEntity } from './btCost.js';
 import { stessoValore } from './btApply.js';
-import { classeErrore } from './btErrori.js';
+import { classeErrore, codiceGuasto } from './btErrori.js';
 import {
-  portaVersione, leggiDefault as realLeggiDefault,
+  portaVersione, rimedioVersione, elencoStudi as realElencoStudi, leggiDefault as realLeggiDefault,
   verificaVersione as realVerificaVersione, caricaVersione as realCaricaVersione,
 } from './btVersione.js';
 import { grindSession as realGrindSession } from './backtest.js';
@@ -60,15 +60,17 @@ const FRASI = {
   stale_metrics: () => 'Il Tester di strategia mostra ancora i numeri di prima. Premi "Aggiorna report" e aspetta quelli nuovi',
   deep_backtest_error: (d) => `TradingView ha rifiutato il calcolo. ${rimedioRifiutoTv(d)}`,
   zero_trades: () => 'La strategia non ha fatto nessun trade nel periodo. Controlla leva e size nelle Proprietà, e che non sia in errore',
-  strategy_not_on_chart: () => 'La strategia non è sul grafico. Aggiungila da «I miei script»',
-  strategy_ambiguous: () => 'Sul grafico la strategia c\'è più di una volta. Lasciane una sola',
   strategy_in_error: () => 'La strategia sul grafico è in errore. Toglila e rimettila',
   study_runtime_error: () => 'La strategia sul grafico è andata in errore. Toglila e rimettila',
   readback_mismatch: () => 'Un valore della configurazione non si è applicato. Controllalo nelle impostazioni della strategia',
   silent_noop: () => 'TradingView non ha ricalcolato dopo il cambio degli input. Controllali nelle impostazioni della strategia',
   unknown_input: () => 'La configurazione ha input che la strategia sul grafico non ha. Controlla i nomi',
   runtime_error: () => 'Errore imprevisto durante la misura',
+  not_measured: () => 'La misura si è fermata senza un risultato',
 };
+
+/** I codici che sono davvero un esito. Gli altri senza classe, a campagna aperta, sono guasti di passaggio. */
+const ESITI = new Set(['zero_trades', 'not_a_measure', 'run_not_found', 'measurement_rejected', 'platform_rejected']);
 
 const codiceDi = (testo) => /^\s*([a-z]+(?:_[a-z]+)+)\s*(?::\s*|$)/.exec(String(testo ?? ''));
 
@@ -81,19 +83,16 @@ function daTesto(testo, ripiego) {
 function daEccezione(e) {
   if (e?.kind) return e;
   const testo = String(e?.message ?? e);
-  // Gli errori del client (pinealgos.js): del rifiuto basta lo stato, il corpo della risposta non serve.
-  const rete = /^(?:GET|POST|PATCH|PUT) \S+ → (?:HTTP (\d+))?/.exec(testo);
-  if (rete) {
-    const http = Number(rete[1]) || null;
-    return new Fermo(http >= 400 && http < 500 && http !== 429 ? 'platform_rejected' : 'platform_unreachable', http ? `HTTP ${http}` : '');
-  }
-  if (/\bCDP\b|WebSocket|ECONNREFUSED|No TradingView chart target/i.test(testo)) return new Fermo('tradingview_unreachable', testo);
+  const guasto = codiceGuasto(e);
+  // Del rifiuto della piattaforma basta lo stato: il corpo della risposta non serve.
+  if (guasto) return new Fermo(guasto, guasto === 'tradingview_unreachable' ? testo : (/HTTP \d+/.exec(testo)?.[0] ?? ''));
   return daTesto(testo, 'runtime_error');
 }
 
 /**
  * La risposta di un fermo. `chiusa`: la campagna e' finita senza risultato e non si riprende, quindi un
  * guasto di TradingView non e' piu' `ambiente`, che vuol dire «riprendila»; il codice in testa resta.
+ * Aperta, invece, una causa non riconosciuta (pagina ancora in caricamento…) vale `ambiente`.
  */
 function rispostaFermo(e, chiusa = false) {
   const { kind } = e;
@@ -101,14 +100,16 @@ function rispostaFermo(e, chiusa = false) {
   const frase = FRASI[kind]?.(e.message);
   const dettaglio = punto(e.message);
   const corpo = frase ? `${punto(frase)}.${dettaglio ? ` Dettaglio: ${dettaglio}.` : ''}` : `${dettaglio}.`;
-  const classe = classeErrore(kind);
+  let classe = classeErrore(kind);
+  if (chiusa && classe === 'ambiente') classe = 'esito';
+  if (!chiusa && classe === 'esito' && !ESITI.has(kind)) classe = 'ambiente';
   const poi = chiusa ? ' Questa misura è chiusa: tolta la causa, lanciane una nuova.'
     : classe === 'esito' ? '' : ' La misura resta in coda: poi riprendi la campagna.';
-  return { ok: false, classe: chiusa && classe === 'ambiente' ? 'esito' : classe, error: `${kind}: ${corpo}${poi}` };
+  return { ok: false, classe, error: `${kind}: ${corpo}${poi}` };
 }
 
 /** I numeri coi nomi (e i valori) del backtest sulla piattaforma, piu' periodo e costi. */
-function numeri(bt, misura, version_warning) {
+function numeri(bt, misura, avvisi = {}) {
   const presi = ['symbol', 'timeframe', 'period_start', 'period_end', 'net_profit', 'net_profit_pct', 'max_drawdown',
     'max_drawdown_pct', 'win_rate', 'profit_factor', 'total_trades', 'sharpe', 'sortino'];
   return {
@@ -117,17 +118,17 @@ function numeri(bt, misura, version_warning) {
     conditions_read: misura.conditions_read === true,
     commission: bt.execution_context?.commission ?? null,
     slippage_ticks: bt.execution_context?.slippage_ticks ?? null,
-    ...(version_warning && { version_warning }),
+    ...avvisi,
   };
 }
 
 /** La campagna e' gia' finita? La risposta, oppure null se la misura e' ancora da fare. */
-async function esitoGiaScritto(stato, api, { guasto = null, version_warning } = {}) {
+async function esitoGiaScritto(stato, api, { guasto = null, avvisi } = {}) {
   if (stato.status === 'explored') return null;
   const misura = stato.measure ?? {};
   if (misura.backtest_id) {
     const bt = await api.getBacktest(misura.backtest_id);
-    return { ok: true, backtest_id: misura.backtest_id, metrics: numeri(bt, misura, version_warning) };
+    return { ok: true, backtest_id: misura.backtest_id, metrics: numeri(bt, misura, avvisi) };
   }
   if (guasto) return rispostaFermo(guasto, true);
   return rispostaFermo(misura.failure ? daTesto(misura.failure, 'not_measured')
@@ -157,7 +158,7 @@ async function esegui({ campaign_id, command_id = null }, deps) {
     setInputs = realSetInputs, readPanelMetrics = realReadPanelMetrics, readReportFor = realReadReportFor,
     attendiReportAggiornato = realAttendiReport, aggiornaReportSeObsoleto = realAggiornaReport,
     readDeepState = realReadDeepState, reportObsoleto = realReportObsoleto, segnoReport = segnoPerDefault(readDeepState),
-    verificaVersione = realVerificaVersione, caricaVersione = realCaricaVersione, grindSession = realGrindSession,
+    verificaVersione = realVerificaVersione, caricaVersione = realCaricaVersione, elencoStudi = realElencoStudi, grindSession = realGrindSession,
     sleep = realSleep, now = () => performance.now(),
   } = deps;
   const nota = (m) => api.progress(command_id, m);
@@ -182,26 +183,59 @@ async function esegui({ campaign_id, command_id = null }, deps) {
   const { name } = await api.getProject(stato.project_id);
 
   // ── 2. La strategia e la sua versione ──
-  // Una strategia in errore puo' essere solo la versione sbagliata: prima si prova a mettere la giusta.
+  // Sul grafico una strategia sola: il pannello del tester mostra i numeri di una, e non dice quale.
+  const strategie = async () => {
+    const studi = await elencoStudi();
+    if (!studi) throw new Fermo('tradingview_unreachable', 'l\'elenco degli studi sul grafico non si legge');
+    return studi.filter((s) => s.strategia);
+  };
+  const troppe = (altre) => new Fermo('strategy_ambiguous', `Sul grafico deve esserci solo la strategia da misurare, «${name}». ${altre.length === 1 ? 'Togli questa' : 'Togli queste'}: ${altre.map((s) => `«${s.name}»`).join(', ')}`);
+  const sua = (s) => String(s.name ?? '').trim().toLowerCase() === String(name).trim().toLowerCase();
+  const presenti = await strategie();
+  if (presenti.length > 1) {
+    const altre = presenti.filter((s) => !sua(s));
+    throw presenti.length - altre.length > 1 ? new Fermo('strategy_ambiguous', `Sul grafico «${name}» c'è più di una volta: lasciane una sola${altre.length ? ` e togli anche ${altre.map((s) => `«${s.name}»`).join(', ')}` : ''}`)
+      : troppe(altre);
+  }
+  if (presenti.length && !sua(presenti[0])) throw troppe(presenti);
+
   const trovata = resolveStrategyEntity(await getChartState(), name);
+  // Una strategia in errore puo' essere solo la versione sbagliata: prima si prova a mettere la giusta.
   const inErrore = trovata.error?.kind === 'strategy_in_error' ? trovata.error : null;
-  if (trovata.error && !inErrore) throw new Fermo(trovata.error.kind, trovata.error.detail);
+  const manca = !presenti.length && trovata.error?.kind === 'strategy_not_on_chart';
+  if (trovata.error && !inErrore && !manca) throw new Fermo(trovata.error.kind, trovata.error.detail);
+
+  const richiestaCorrente = () => riferimentoRichiesta({ readDeepState, sleep, now, timeoutMs: ATTESA_MS });
+  let v;
+  if (manca) {
+    // Prima del pannello: senza una strategia il tester puo' non aprirsi.
+    await nota(`Sul grafico la strategia non c'è: aggiungo la versione ${versione.version_number}`);
+    const riferimento = await richiestaCorrente();
+    const c = await caricaVersione({ nome: name, version_id: versione.id, riferimento }, { api });
+    if (!c.ok) throw new Fermo('strategy_not_on_chart', `La strategia non è sul grafico e non sono riuscito ad aggiungerla: ${c.motivo}. ${rimedioVersione(versione.version_number).split(', poi togli')[0]}`);
+    // Senza riferimento non c'e' niente da superare, e su un grafico vuoto non c'erano numeri di prima.
+    if (riferimento === null) await segnoReport.togli(c.entity_id);
+    v = { entity_id: c.entity_id, caricata: c };
+  }
 
   // Il riferimento delle richieste sta nel pannello del tester: va aperto prima di cambiare qualcosa.
   const pronto = await preparaTradingView();
   if (!pronto.ok) throw new Fermo(pronto.error.kind, pronto.error.detail);
   if (pronto.nota) await nota(pronto.nota);
-  const richiestaCorrente = () => riferimentoRichiesta({ readDeepState, sleep, now, timeoutMs: ATTESA_MS });
 
-  await nota(`Controllo che sul grafico ci sia la versione ${versione.version_number}`);
-  const v = await portaVersione(
-    { entity_id: trovata.entity_id, versione, soggetto: 'La misura è', mantieni_proprieta: true, riferimento: await richiestaCorrente() },
-    { api, nota, verificaVersione, caricaVersione },
-  );
-  if (v.errore) throw new Fermo('version_mismatch', v.errore);
-  if (inErrore && !v.caricata) throw new Fermo(inErrore.kind, inErrore.detail);
+  if (!v) {
+    await nota(`Controllo che sul grafico ci sia la versione ${versione.version_number}`);
+    v = await portaVersione(
+      { entity_id: trovata.entity_id, versione, soggetto: 'La misura è', mantieni_proprieta: true, riferimento: await richiestaCorrente() },
+      { api, nota, verificaVersione, caricaVersione },
+    );
+    if (v.errore) throw new Fermo('version_mismatch', v.errore);
+    if (inErrore && !v.caricata) throw new Fermo(inErrore.kind, inErrore.detail);
+  }
   const { entity_id } = v;
   if (v.caricata) {
+    const altre = (await strategie()).filter((s) => s.id !== entity_id);
+    if (altre.length) throw troppe(altre);
     const tester = await ensureTesterPanel();
     if (!tester.ok) throw new Fermo('panel_not_open', tester.error || 'pannello non pronto');
   }
@@ -270,15 +304,18 @@ async function esegui({ campaign_id, command_id = null }, deps) {
     if (logica.length && logica.every((i) => letti[i.id]?.val === undefined)) {
       throw new Fermo('strategy_inputs_unreadable', 'TradingView non riesce a leggere gli input della strategia. Togli la strategia dal grafico e rimettila');
     }
-    // Un valore di un altro tipo, scritto, rompe la strategia: vale come non letto.
+    // Un valore di un altro tipo, scritto, rompe la strategia: vale come non letto. Lo stesso dove il
+    // valore di adesso non si legge: non si sa di che tipo e', e scriverci sopra e' cio' che la rompe.
+    // Un default vuoto con niente impostato e' gia' il default (i timeframe vuoti si rileggono null).
+    const vuoto = (x) => x?.def === '' && x.val === undefined;
     const illeggibili = logica.filter(({ id }) => {
-      const { def, val } = letti[id] ?? {};
-      return def === undefined || def === null || (val !== undefined && !stessoValore(def, val) && typeof def !== typeof val);
+      const x = letti[id] ?? {};
+      return x.def === undefined || x.def === null || (!vuoto(x) && !stessoValore(x.def, x.val) && typeof x.def !== typeof x.val);
     });
     if (illeggibili.length) {
-      throw new Fermo('strategy_default_unreadable', `Non riesco a leggere il valore di partenza di questi input: ${elenco(illeggibili)}. Controllali nelle impostazioni della strategia`);
+      throw new Fermo('strategy_default_unreadable', `Non riesco a leggere il valore di questi input: ${elenco(illeggibili)}. Controllali nelle impostazioni della strategia`);
     }
-    return logica.map((i) => ({ ...i, ...letti[i.id] })).filter((i) => !stessoValore(i.def, i.val));
+    return logica.map((i) => ({ ...i, ...letti[i.id] })).filter((i) => !vuoto(i) && !stessoValore(i.def, i.val));
   };
   const diversi = await leggiDiversi();
   if (diversi.length) {
@@ -328,6 +365,8 @@ async function esegui({ campaign_id, command_id = null }, deps) {
   }
 
   // ── 7. Fa fede lo stato riletto ──
-  const esito = await esitoGiaScritto(await api.campaignState(campaign_id), api, { guasto, version_warning: v.avviso ?? grind?.version_warning });
-  return esito ?? rispostaFermo(guasto ?? new Fermo('not_measured', 'La misura è finita senza un risultato. Riprendi la campagna'));
+  const version_warning = v.avviso ?? grind?.version_warning;
+  const avvisi = { ...(version_warning && { version_warning }), ...(v.caricata?.proprieta_default && { proprieta_default: true }) };
+  const esito = await esitoGiaScritto(await api.campaignState(campaign_id), api, { guasto, avvisi });
+  return esito ?? rispostaFermo(guasto ?? new Fermo('not_measured', ''));
 }

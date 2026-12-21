@@ -102,7 +102,7 @@ export function registerBacktestTools(server) {
 
   server.tool(
     'bt_measure',
-    'Esegue per intero una campagna Pine Algos di SOLA MISURA: mette sul grafico la versione giusta, mercato, timeframe e periodo, riporta gli input ai default del codice, registra le Proprietà lette sul grafico, misura e salva il backtest. Non serve preparare niente prima. Se la misura c\'è già la restituisce senza rifarla. Ritorna ok, backtest_id e metrics, oppure ok false con classe ed error: ambiente = guasto passeggero, la campagna si può riprendere; configurazione = prima va corretto quello che dice error; esito = non riprovare.',
+    'Esegue per intero una campagna Pine Algos di SOLA MISURA: mette sul grafico la versione giusta, mercato, timeframe e periodo, riporta gli input ai default del codice, registra le Proprietà lette sul grafico, misura e salva il backtest. Se sul grafico non c\'è nessuna strategia la aggiunge; se ce n\'è un\'altra o più di una si ferma senza toccare niente. Se la misura c\'è già la restituisce senza rifarla. Ritorna ok, backtest_id e metrics, oppure ok false con classe ed error: ambiente = guasto passeggero, la campagna si può riprendere; configurazione = prima va corretto quello che dice error; esito = non riprovare.',
     {
       campaign_id: z.number().int().describe('Id della campagna di sola misura'),
       command_id: z.number().int().optional().describe('Id del comando operatore, per i progress in console'),

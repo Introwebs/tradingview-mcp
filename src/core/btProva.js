@@ -142,6 +142,21 @@ export function stessoSymbol(a, b) {
 }
 
 /**
+ * «Stesso mercato» con la regola della piattaforma (HoldoutService::sameSymbol): uguali, oppure un
+ * lato senza borsa e lo stesso ticker. Due borse DICHIARATE diverse sono due feed diversi: piu'
+ * stretto di `stessoSymbol`, che le considera uguali.
+ */
+export function stessoMercato(a, b) {
+  if (!a || !b) return false;
+  const A = String(a).trim().toUpperCase();
+  const B = String(b).trim().toUpperCase();
+  if (A === B) return true;
+  if (A.includes(':') && B.includes(':')) return false;
+  const nudo = (s) => s.slice(s.lastIndexOf(':') + 1);
+  return nudo(A) === nudo(B);
+}
+
+/**
  * Porta il chart nello stato che la run dichiara — symbol, timeframe, periodo di test — e
  * VERIFICA che ci sia arrivato davvero.
  *
@@ -159,11 +174,12 @@ export async function applicaContestoRun(run, ctx) {
 
   const stato = await getChartState();
 
-  if (run.symbol && !stessoSymbol(stato?.symbol, run.symbol)) {
+  // Regola stretta: lo stesso ticker su un'altra borsa e' un altro feed, con altri numeri.
+  if (run.symbol && !stessoMercato(stato?.symbol, run.symbol)) {
     await setSymbol({ symbol: run.symbol });
     await sleep(500);
     const dopo = await getChartState();
-    if (!stessoSymbol(dopo?.symbol, run.symbol)) {
+    if (!stessoMercato(dopo?.symbol, run.symbol)) {
       problemi.push({ kind: 'symbol_not_applied', detail: `chiesto ${run.symbol}, il chart e' su ${dopo?.symbol ?? '?'}` });
     }
     contestoRicaricato = true;

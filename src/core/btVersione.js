@@ -67,27 +67,23 @@ async function leggiSorgente(scriptId, versione, evaluate) {
   }
 }
 
-/** Il numero dell'ultima versione salvata dello script, o null se non e' fra quelli dell'account. */
-async function ultimaSalvata(scriptId, evaluate) {
+/** Gli script salvati nell'account con l'ultima versione (`[{ id, nomi, ultima }]`), o null se l'elenco non si legge. */
+async function scriptSalvati(evaluate) {
   try {
-    const v = await evaluate(`
+    const l = await evaluate(`
       fetch('${FACADE}/list/?filter=saved', { credentials: 'include' })
         .then(function(r) { return r.json(); })
-        .then(function(l) {
-          for (var i = 0; i < l.length; i++) if (l[i].scriptIdPart === ${safeString(scriptId)}) return String(l[i].version);
-          return null;
-        })
+        .then(function(l) { return l.map(function(s) { return { id: s.scriptIdPart, nomi: [s.scriptName || '', s.scriptTitle || ''], ultima: parseInt(s.version, 10) }; }); })
         .catch(function() { return null; })
     `, { awaitPromise: true });
-    const n = parseInt(v, 10);
-    return Number.isFinite(n) && n > 0 ? n : null;
+    return Array.isArray(l) ? l.filter((s) => s.id && s.ultima > 0) : null;
   } catch {
     return null;
   }
 }
 
 /** Gli studi sul grafico con il loro script, o null se l'elenco non si legge. */
-async function elencoStudi(evaluate) {
+export async function elencoStudi(evaluate = realEvaluate) {
   try {
     const l = await evaluate(`
       (function() {
@@ -297,7 +293,7 @@ export async function controllaVersione({ entity_id = null, version_id }, deps =
 
 /** La versione salvata col codice dato, dalla piu' nuova: `{ versione }` o `{ motivo }`. */
 async function cercaVersione(scriptId, code, evaluate) {
-  const ultima = await ultimaSalvata(scriptId, evaluate);
+  const ultima = (await scriptSalvati(evaluate))?.find((s) => s.id === scriptId)?.ultima;
   if (!ultima) return { motivo: 'lo script non è fra quelli salvati in questo account TradingView, o il loro elenco non si legge' };
   const fondo = Math.max(1, ultima - MAX_VERSIONI + 1);
   let illeggibili = 0;
@@ -314,6 +310,26 @@ async function cercaVersione(scriptId, code, evaluate) {
 }
 
 /**
+ * Lo script salvato che ha il codice dato: `{ script_id, versione }` o `{ motivo }`. Di quelli col nome della
+ * strategia si guardano tutte le versioni, degli altri solo l'ultima: il nome dello script e' libero.
+ */
+async function cercaScript(nome, code, evaluate) {
+  const salvati = await scriptSalvati(evaluate);
+  if (!salvati) return { motivo: 'l\'elenco degli script salvati su TradingView non si legge' };
+  const atteso = String(nome ?? '').trim().toLowerCase();
+  const suo = (s) => s.nomi.some((n) => n.trim().toLowerCase() === atteso);
+  for (const s of salvati.filter(suo)) {
+    const { versione } = await cercaVersione(s.id, code, evaluate);
+    if (versione) return { script_id: s.id, versione };
+  }
+  for (const s of salvati.filter((x) => !suo(x))) {
+    const versione = `${s.ultima}.0`;
+    if (normalizzaCodice((await leggiSorgente(s.id, versione, evaluate)).source) === code) return { script_id: s.id, versione };
+  }
+  return { motivo: 'nessuno degli script salvati in questo account TradingView ha quel codice' };
+}
+
+/**
  * Mette sul grafico la versione salvata che ha il codice di `version_id`, al posto di `entity_id`.
  * La vecchia si toglie solo quando la nuova e' provata: a ogni guasto si toglie la nuova e la
  * vecchia resta. Lo studio nuovo ha un id NUOVO e parte dai default.
@@ -325,11 +341,14 @@ async function cercaVersione(scriptId, code, evaluate) {
  * Nello stesso caso si controllano anche gli input di logica (`riportaAiDefault`): quelli rimasti diversi
  * dal codice tornano in `input_diversi`. bt_apply li scrive da se', quindi li' non si guardano.
  *
+ * Senza `entity_id` (nessuna strategia sul grafico) non c'e' niente da sostituire: lo script si cerca col
+ * codice fra quelli salvati, partendo da `nome`, e le Proprieta' sono quelle del codice.
+ *
  * `riferimento`: la richiesta di backtest letta prima del carico, per il segno «report da provare».
  *
  * @returns {Promise<{ok: true, entity_id, script_id, tv_version, version_number, proprieta_default?, input_diversi?} | {ok: false, motivo}>}
  */
-export async function caricaVersione({ script_id, version_id, entity_id, mantieni_proprieta = false, riferimento = null }, deps = {}) {
+export async function caricaVersione({ script_id = null, nome = null, version_id, entity_id = null, mantieni_proprieta = false, riferimento = null }, deps = {}) {
   const {
     api, evaluate = realEvaluate, setInputs = realSetInputs, sleep = realSleep, now = () => performance.now(),
     timeoutMs = 45000, readDeepState = () => realReadDeepState({ evaluate }),
@@ -339,15 +358,17 @@ export async function caricaVersione({ script_id, version_id, entity_id, mantien
 
   const atteso = await codiceAtteso(version_id, api);
   if (!atteso.code) return no(atteso.motivo);
-  const { versione, motivo } = await cercaVersione(script_id, atteso.code, evaluate);
-  if (!versione) return no(motivo);
+  const cercata = entity_id ? await cercaVersione(script_id, atteso.code, evaluate) : await cercaScript(nome, atteso.code, evaluate);
+  const { versione } = cercata;
+  if (!versione) return no(cercata.motivo);
+  script_id ??= cercata.script_id;
 
   // L'elenco di prima serve a riconoscere cio' che si e' aggiunto anche quando TradingView non ne
   // restituisce l'id: senza, un doppione potrebbe restare sul grafico.
   const prima = await elencoStudi(evaluate);
   if (!prima) return no('non riesco a leggere gli studi sul grafico');
   const idPrima = new Set(prima.map((s) => s.id));
-  if (!idPrima.has(entity_id)) return no('la strategia da sostituire non è più sul grafico');
+  if (entity_id && !idPrima.has(entity_id)) return no('la strategia da sostituire non è più sul grafico');
 
   let nuovo = null;
   let toltaLaVecchia = false; // chiesto di toglierla: da qui puo' sparire in qualunque momento
@@ -376,11 +397,11 @@ export async function caricaVersione({ script_id, version_id, entity_id, mantien
       + (ora && !ora.has(entity_id) && !rimasti.length ? '; attenzione: sul grafico non c\'è più nemmeno la strategia di prima, rimettila a mano' : ''));
   };
 
-  let proprietaDefault = false;
+  let proprietaDefault = !entity_id;
   let inputDiversi = [];
   try {
     let proprieta = null;
-    if (mantieni_proprieta) {
+    if (entity_id && mantieni_proprieta) {
       const letta = await leggiProprieta(entity_id, evaluate);
       // Subito dopo "Can't parse pine" lo studio si dichiara ancora sano e da' valori sbagliati (visto
       // dal vivo il 21/12/2026): lo dice solo il tester.
@@ -422,8 +443,10 @@ export async function caricaVersione({ script_id, version_id, entity_id, mantien
     const stato = await readStudyStatus(nuovo, { evaluate });
     if (!stato.ok) return await annulla(`la versione ${versione} è in errore su TradingView: "${stato.error || 'errore di runtime'}"`);
 
-    toltaLaVecchia = true;
-    await togliStudio(entity_id, evaluate);
+    if (entity_id) {
+      toltaLaVecchia = true;
+      await togliStudio(entity_id, evaluate);
+    }
     // Puo' sparire un attimo dopo. La prova e' l'elenco degli studi: uno studio che non si legge non e'
     // uno studio tolto.
     const limite = now() + 3000;

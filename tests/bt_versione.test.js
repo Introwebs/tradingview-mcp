@@ -18,7 +18,7 @@ const V17 = '//@version=6\nstrategy("S")\nx = input.bool(true, "Breakeven")\nplo
 function pagina({
   salvate = { '1.0': 'vecchio', '2.0': V16, '3.0': V17 }, inserisci = 'giusta', facade = 'ok', caricamenti = 2, listaOk = true,
   suGrafico = [{ id: 'old', script_id: ID, ver: '3.0' }], togliVecchio = true, dopoAttese = 0, stato = null,
-  statoVecchio = null, valoriVecchio = null, proprietaNuovo = 'pyramiding', dopoTolto = null, defval = null,
+  statoVecchio = null, valoriVecchio = null, proprietaNuovo = 'pyramiding', dopoTolto = null, defval = null, nomeScript = 'S',
 } = {}) {
   const visto = { get: [], inserite: [], tolti: [] };
   const crea = ({ id, script_id, ver, nome = 'S', strategia = true }) => {
@@ -76,7 +76,7 @@ function pagina({
   };
   const fetch = async (url) => {
     if (facade === 'giu') throw new Error('Failed to fetch');
-    if (url.includes('/list/')) return { ok: true, status: 200, json: async () => [{ scriptIdPart: ID, version: `${Object.keys(salvate).length}.0` }] };
+    if (url.includes('/list/')) return { ok: true, status: 200, json: async () => [{ scriptIdPart: 'USER;altro', scriptName: 'Altro', version: '1.0' }, { scriptIdPart: ID, scriptName: nomeScript, version: `${Object.keys(salvate).length}.0` }] };
     const [, id, v] = /\/get\/([^/]+)\/([^/]+)$/.exec(url);
     visto.get.push(v);
     if (decodeURIComponent(id) !== ID || !(v in salvate)) return { ok: false, status: 404, json: async () => ({}) };
@@ -438,4 +438,32 @@ test('input di logica diversi dai default del codice: si riportano ai default, o
   });
   assert.deepEqual(r.caricata.input_diversi, ['RR']);
   assert.match(note.at(-1), /valori diversi da quelli del codice.*RR/);
+});
+
+// ── Nessuna strategia sul grafico ────────────────────────────────────────────────────────────────
+
+const INSERISCI = { nome: 'S', version_id: 16 };
+
+test('grafico senza strategia: si aggiunge la versione col codice giusto, con le Proprieta\' del codice', async () => {
+  const p = pagina({ suGrafico: [] });
+  const r = await caricaVersione(INSERISCI, deps(p));
+  assert.deepEqual([r.ok, r.script_id, r.tv_version, r.proprieta_default], [true, ID, '2.0', true]);
+  assert.deepEqual([p.studi(), p.visto.tolti], [[['new1', '2.0']], []]);
+});
+
+test('grafico senza strategia: uno script con un altro nome vale solo per la sua ultima versione', async () => {
+  const ultima = pagina({ suGrafico: [], nomeScript: 'Copia', salvate: { '1.0': 'vecchio', '2.0': V16 } });
+  assert.equal((await caricaVersione(INSERISCI, deps(ultima))).ok, true);
+  const vecchia = pagina({ suGrafico: [], nomeScript: 'Copia' });
+  const r = await caricaVersione(INSERISCI, deps(vecchia));
+  assert.match(r.motivo, /nessuno degli script salvati/);
+  assert.deepEqual(vecchia.visto.inserite, []);
+});
+
+test('grafico senza strategia: aggiunta sbagliata o in errore, si toglie', async () => {
+  for (const extra of [{ inserisci: 'altra' }, { stato: 'rotta' }, { inserisci: 'orfano' }]) {
+    const p = pagina({ suGrafico: [], ...extra });
+    assert.equal((await caricaVersione(INSERISCI, deps(p))).ok, false, JSON.stringify(extra));
+    assert.deepEqual(p.studi(), [], JSON.stringify(extra));
+  }
 });

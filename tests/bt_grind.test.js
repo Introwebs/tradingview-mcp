@@ -809,7 +809,7 @@ test('un eccezione durante la run NON la lascia appesa in running', async () => 
 
   assert.equal(falliti.length, 1, 'la run va marcata failed, non lasciata running');
   assert.match(falliti[0].err, /CDP timeout/);
-  assert.equal(out.stopped_reason?.kind, 'runtime_error');
+  assert.equal(out.stopped_reason?.kind, 'tradingview_unreachable');
   assert.match(out.stopped_reason.detail, /CDP timeout/);
 });
 
@@ -1043,7 +1043,7 @@ test('il pannello torna normale anche se lo scatto esplode', async () => {
   deps.captureScreenshot = async () => { throw new Error('CDP giu'); };
   const out = await grindSession(opzioni(), deps);
   assert.deepEqual(seen.maximize, ['max', 'normal']);
-  assert.equal(out.stopped_reason?.kind, 'runtime_error');
+  assert.equal(out.stopped_reason?.kind, 'tradingview_unreachable');
 });
 
 // ── Console: solo gli eventi, non i passaggi ────────────────────────────────────────────────────
@@ -1117,7 +1117,7 @@ test('una run fallita tiene il suo errore anche col digest allegato', async () =
   const out = await grindSession(opzioni(), deps);
 
   assert.equal(out.rows[0].status, 'failed');
-  assert.equal(out.rows[0].error, 'no screenshot');
+  assert.match(out.rows[0].error, /^tradingview_unreachable: lo scatto/);
 });
 
 // ── La corsa fra il banner e il ridisegno del pannello ───────────────────────────────────────────
@@ -1692,7 +1692,7 @@ test('un\'eccezione a meta\' run chiude comunque il record', async () => {
   conOrologio(deps);
   deps.setInputs = async () => { throw new Error('CDP giu'); };
   const out = await grindSession({ ...OPT_TEMPO, measure_timing: true }, deps);
-  assert.equal(out.stopped_reason.kind, 'runtime_error');
+  assert.equal(out.stopped_reason.kind, 'tradingview_unreachable');
   assert.equal(out.timing.run.length, 1);
   assert.equal(out.timing.run[0].esito, 'failed');
   assert.equal(sommaFasi(out.timing.run[0]), out.timing.run[0].totale_ms);
@@ -1871,7 +1871,7 @@ test('preparazione con una nota: arriva ad api.progress', async () => {
 // ── Un guasto di TradingView non consuma la run ────────────────────────────────────────────────
 
 test('classeErrore: ambiente, configurazione o esito; il tetto dei tentativi per codice', () => {
-  for (const k of ['period_not_applied', 'panel_not_open', 'window_hidden', 'symbol_not_applied', 'timeframe_not_applied', 'report_not_synced', 'stale_metrics', 'deep_backtest_error']) {
+  for (const k of ['period_not_applied', 'panel_not_open', 'window_hidden', 'symbol_not_applied', 'timeframe_not_applied', 'report_not_synced', 'stale_metrics', 'deep_backtest_error', 'tradingview_unreachable']) {
     assert.equal(classeErrore(k), 'ambiente', k);
     assert.equal(tettoTentativi(k), ['report_not_synced', 'deep_backtest_error'].includes(k) ? 1 : 3, k);
   }
@@ -1989,4 +1989,98 @@ test('stale_metrics torna in coda, readback_mismatch no: e\' la configurazione',
     assert.equal(out.stopped_reason?.kind, atteso);
     assert.deepEqual(chiamate, [atteso === 'stale_metrics' ? 'coda' : 'failed']);
   }
+});
+
+// ── Una caduta a meta' misura non consuma la run ─────────────────────────────────────────────────
+
+/** Una run con lo stato vero sulla piattaforma finta: `finalize` crea un backtest ogni volta che riesce. */
+function bancoCaduta() {
+  const banco = makeDeps({ runs: [{ id: 1, symbol: 'EURUSD', timeframe: '15', input_set: { in_0: 42 } }], metricsSeq: [M(), M({ net_profit: 300 })] });
+  const v = { status: 'pending', backtest: 0, errore: null };
+  Object.assign(banco.deps.api, {
+    markRunning: async () => { v.status = 'running'; },
+    markFailed: async (_id, e) => { v.status = 'failed'; v.errore = e; return {}; },
+    reclaimRun: async (_id, e) => { v.status = 'pending'; v.errore = e; return {}; },
+    getRun: async () => ({ id: 1, status: v.status }),
+    finalize: async () => { v.status = 'done'; v.backtest += 1; return {}; },
+  });
+  return { ...banco, v };
+}
+
+test('TradingView cade dopo markRunning, in piu\' modi: la run torna in coda', async () => {
+  for (const m of ['WebSocket connection closed', 'CDP connection failed after 5 attempts: ECONNREFUSED', 'Inspected target navigated or closed', 'No TradingView chart target found. Is TradingView open with a chart?', 'Cannot find context with specified id']) {
+    const { deps, v } = bancoCaduta();
+    deps.setInputs = async () => { throw new Error(m); };
+    const out = await grindSession(GRIND, deps);
+    assert.deepEqual([v.status, out.stopped_reason.kind, out.failed], ['pending', 'tradingview_unreachable', 0], m);
+    assert.match(v.errore, /^tradingview_unreachable: /);
+  }
+  // Un errore vero nella pagina resta com'era, anche se nomina un WebSocket.
+  const { deps, v } = bancoCaduta();
+  deps.setInputs = async () => { throw new Error('JS evaluation error: TypeError: WebSocket is undefined'); };
+  assert.equal((await grindSession(GRIND, deps)).stopped_reason.kind, 'runtime_error');
+  assert.equal(v.status, 'failed');
+});
+
+test('scatto non riuscito: la run torna in coda e il grind si ferma', async () => {
+  const { deps, v } = bancoCaduta();
+  deps.captureScreenshot = async () => ({ file_path: null });
+  const out = await grindSession(GRIND, deps);
+  assert.deepEqual([v.status, v.backtest, out.stopped_reason.kind], ['pending', 0, 'tradingview_unreachable']);
+});
+
+test('finalize riuscito ma risposta persa: la run e\' fatta, un backtest solo', async () => {
+  const { deps, v } = bancoCaduta();
+  const { finalize } = deps.api;
+  deps.api.finalize = async () => { await finalize(); throw new Error('POST /api/v1/backtest-runs/1/finalize → The operation was aborted due to timeout'); };
+  const out = await grindSession(GRIND, deps);
+  assert.deepEqual([v.status, v.backtest, out.executed, out.failed, out.stopped_reason, out.rows[0].status], ['done', 1, 1, 0, null, 'done']);
+});
+
+test('finalize ancora in scrittura quando si rilegge: si aspetta, niente ritorno in coda', async () => {
+  const { deps, v } = bancoCaduta();
+  let letture = 0;
+  deps.api.finalize = async () => { throw new Error('POST /x → fetch failed'); };
+  deps.api.getRun = async () => { letture += 1; if (letture === 2) { v.status = 'done'; v.backtest = 1; } return { id: 1, status: v.status }; };
+  const out = await grindSession(GRIND, deps);
+  assert.deepEqual([v.status, out.executed], ['done', 1]);
+});
+
+test('salvataggio non riuscito per la rete: in coda; stato non rileggibile: la run non si tocca', async () => {
+  for (const nome of ['stageEquity', 'finalize']) {
+    const { deps, v } = bancoCaduta();
+    deps.api[nome] = async () => { throw new Error('POST /x → HTTP 502: <html>corpo</html>'); };
+    const out = await grindSession(GRIND, deps);
+    assert.deepEqual([v.status, v.backtest, out.stopped_reason.kind], ['pending', 0, 'platform_unreachable'], nome);
+    assert.doesNotMatch(v.errore + JSON.stringify(out), /html/);
+  }
+  const { deps, v } = bancoCaduta();
+  const giu = async () => { throw new Error('POST /x → fetch failed'); };
+  Object.assign(deps.api, { finalize: giu, getRun: giu, reclaimRun: giu, markFailed: giu });
+  const out = await grindSession(GRIND, deps);
+  assert.equal(v.status, 'running');
+  assert.match(out.stopped_reason.detail, /rimasta in corso/);
+});
+
+test('stesso ticker su un\'altra borsa dichiarata: il grafico passa a quella della run, o ci si ferma', async () => {
+  const banco = (symbol) => {
+    const b = makeDeps({ runs: [{ id: 1, symbol: 'OANDA:EURUSD', timeframe: '15', input_set: { in_0: 42 } }], metricsSeq: [M(), M({ net_profit: 200 }), M({ net_profit: 300 })] });
+    b.chart.symbol = symbol;
+    b.chiesti = [];
+    const { setSymbol } = b.deps;
+    b.deps.setSymbol = async (a) => { b.chiesti.push(a.symbol); return setSymbol(a); };
+    return b;
+  };
+  const altra = banco('FX:EURUSD');
+  const out = await grindSession(GRIND, altra.deps);
+  assert.deepEqual([out.executed, altra.chart.symbol], [1, 'OANDA:EURUSD']);
+
+  const ferma = banco('FX:EURUSD');
+  ferma.deps.setSymbol = async () => {};
+  const r = await grindSession(GRIND, ferma.deps);
+  assert.deepEqual([r.stopped_reason.kind, ferma.finalized.length], ['symbol_not_applied', 0]);
+
+  const nuda = banco('EURUSD');
+  assert.equal((await grindSession(GRIND, nuda.deps)).executed, 1);
+  assert.deepEqual(nuda.chiesti, [], 'senza borsa vale come prima');
 });

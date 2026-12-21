@@ -41,7 +41,7 @@ import {
 import { buildInputsPayload } from './btInputs.js';
 import { resolveCommissionIds, resolveStrategyEntity } from './btCost.js';
 import { toFinalizePayload, fingerprint } from './btMetrics.js';
-import { classeErrore, tettoTentativi } from './btErrori.js';
+import { classeErrore, tettoTentativi, codiceGuasto } from './btErrori.js';
 import { misuraProva, giornoISO, fpNotoO } from './btProva.js';
 import { risolviMappa, daApplicare } from './btMappa.js';
 import { portaVersione, fermoCampagna, verificaVersione as realVerificaVersione, caricaVersione as realCaricaVersione } from './btVersione.js';
@@ -320,6 +320,8 @@ export async function grindSession(opts, deps = {}) {
       await api.reclaimRun(run.id, `${motivo} — rimessa in coda`);
       return 'coda';
     } catch {
+      // Una piattaforma che non risponde non e' una run fallita: `running` si riprende, `failed` chiude.
+      if (kind === 'platform_unreachable') return null;
       try { return await fallita(); } catch { return null; }
     }
   };
@@ -328,6 +330,34 @@ export async function grindSession(opts, deps = {}) {
     run_id: run.id, label: run.label ?? null, status: 'failed',
     error: `${`${kind}: ${detail}`.slice(0, 275)} (run rimessa in coda)`,
   });
+
+  // La piattaforma non ha risposto a una scrittura, che puo' essere andata in porto lo stesso: prima di
+  // toccare la run si rilegge. Si aspetta un po', perche' il server puo' starla ancora scrivendo: rimettere
+  // in coda una run che sta diventando `done` farebbe un secondo backtest. null = non si sa, non si tocca.
+  const statoDopoGuasto = async (run) => {
+    for (let i = 0; ; i++) {
+      let s;
+      try { s = (await api.getRun(run.id))?.status ?? null; } catch { return null; }
+      if (s !== 'running' || i >= 2) return s;
+      await sleep(2000);
+    }
+  };
+
+  // TradingView o la piattaforma sono cadute a meta' run: la run torna in coda e il grind si ferma.
+  const fermaPerGuasto = async (run, kind, detail) => {
+    const stato = kind === 'platform_unreachable' ? await statoDopoGuasto(run) : 'running';
+    const fine = stato === 'running' ? await rimettiOFallisci(run, kind, detail)
+      : { pending: 'coda', failed: 'fallita' }[stato] ?? null;
+    if (fine === 'fallita') failed++;
+    rows.push(fine === 'coda' ? rigaInCoda(run, kind, detail)
+      : { run_id: run.id, label: run.label ?? null, status: 'failed', error: `${kind}: ${detail}`.slice(0, 300) });
+    stopped_reason = { kind, detail: fine ? detail : `${detail}. ${rimastaInCorso(run)}`, run_id: run.id, label: run.label ?? null };
+    await api.progress(command_id, `⛔ run ${run.id}: ${detail} — mi fermo`);
+  };
+  /** Il dettaglio di un guasto di collegamento, senza il corpo della risposta. */
+  const dettaglioGuasto = (kind, err) => (kind === 'platform_unreachable'
+    ? `la piattaforma non ha risposto (${/HTTP \d+/.exec(err.message)?.[0] ?? 'connessione caduta'})`
+    : `TradingView non risponde: ${String(err.message).slice(0, 160)}`);
 
   // Il report degli input correnti non e' arrivato: TradingView l'ha rifiutato (es. "not_allowed",
   // visto dal vivo il 2026-11-23: da li' in poi ogni richiesta estesa falliva finche' TradingView non
@@ -647,15 +677,19 @@ export async function grindSession(opts, deps = {}) {
       }
       cron.segna('screenshot');
       if (!shot?.file_path) {
-        await api.markFailed(run.id, 'screenshot equity non prodotto');
-        failed++;
-        rows.push({ run_id: run.id, label: run.label ?? null, status: 'failed', error: 'no screenshot' });
-        continue;
+        // I numeri ci sono, manca la foto della pagina: rifarla ha senso, quindi e' un guasto di ambiente.
+        await fermaPerGuasto(run, 'tradingview_unreachable', 'lo scatto della curva equity non è riuscito');
+        break ciclo;
       }
 
       try {
-        await api.stageEquity(run.id, shot.file_path);
-        await api.finalize(run.id, payload);
+        try {
+          await api.stageEquity(run.id, shot.file_path);
+          await api.finalize(run.id, payload);
+        } catch (err) {
+          // Risposta persa: se il backtest c'e' gia', la run e' riuscita.
+          if (codiceGuasto(err) !== 'platform_unreachable' || await statoDopoGuasto(run) !== 'done') throw err;
+        }
         executed++;
         consecutiveFinalizeFailures = 0;
         rows.push({
@@ -667,6 +701,11 @@ export async function grindSession(opts, deps = {}) {
         });
         await api.progress(command_id, `✔ run ${run.id}: ${payload.total_trades} trade, PF ${payload.profit_factor}${avviso ? ` — ${avviso}` : ''}`);
       } catch (err) {
+        const kind = codiceGuasto(err);
+        if (kind === 'platform_unreachable') {
+          await fermaPerGuasto(run, kind, dettaglioGuasto(kind, err));
+          break ciclo;
+        }
         // Un 422 isolato non blocca la matrice (garanzia della piattaforma): la run resta
         // failed e si prosegue. Ma se il fallimento si ripete N volte DI FILA è un guasto
         // sistemico (stesso campo obbligatorio sempre rifiutato): ci si ferma e si restituisce
@@ -689,6 +728,11 @@ export async function grindSession(opts, deps = {}) {
 
       statoProva.prevFp = fingerprint(results.metrics);
     } catch (err) {
+      const guasto = codiceGuasto(err);
+      if (classeErrore(guasto) === 'ambiente') {
+        await fermaPerGuasto(run, guasto, dettaglioGuasto(guasto, err));
+        break;
+      }
       // Non si sa cosa sia andato storto, ma si sa che la run non deve restare `running`.
       await api.markFailed(run.id, `runtime_error: ${err.message}`);
       failed++;

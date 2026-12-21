@@ -42,7 +42,7 @@ import {
 import { buildInputsPayload } from './btInputs.js';
 import { resolveStrategyEntity } from './btCost.js';
 import { toFinalizePayload, fingerprint } from './btMetrics.js';
-import { misuraProva, fpNotoO, stessoSymbol } from './btProva.js';
+import { misuraProva, fpNotoO, stessoSymbol, stessoMercato } from './btProva.js';
 import { risolviMappa, verificaMappa, daApplicare, configLetta, chiaveMappa } from './btMappa.js';
 import { creaRegistro } from './btRegistro.js';
 import { verificaVersione as realVerificaVersione, avvisoNonVerificata, fermoCampagna } from './btVersione.js';
@@ -72,21 +72,6 @@ const giorno = (d) => typeof d === 'string' && GIORNO.test(d);
 export function dentroIlConfine(boundary, from, to) {
   if (!boundary || !giorno(from) || !giorno(to) || !giorno(boundary.search_from) || !giorno(boundary.search_until)) return false;
   return boundary.search_from <= from && from <= to && to <= boundary.search_until;
-}
-
-/**
- * «Stesso mercato» con la regola della piattaforma (HoldoutService::sameSymbol): uguali, oppure un
- * lato senza borsa e lo stesso ticker. Due borse DICHIARATE diverse sono due feed diversi: piu'
- * stretto di `stessoSymbol` del nucleo, che le considera uguali.
- */
-function stessoMercato(a, b) {
-  if (!a || !b) return false;
-  const A = String(a).trim().toUpperCase();
-  const B = String(b).trim().toUpperCase();
-  if (A === B) return true;
-  if (A.includes(':') && B.includes(':')) return false;
-  const nudo = (s) => s.slice(s.lastIndexOf(':') + 1);
-  return nudo(A) === nudo(B);
 }
 
 /**
@@ -359,10 +344,9 @@ export async function eseguiFase(opts, deps = {}) {
 
   // ⛔ Il cambio di mercato lo fa il nucleo (applicaContestoRun), con tutte le sue guardie sul
   // report vecchio: qui non si chiama mai setSymbol. Resta un solo caso che il nucleo non vede: lo
-  // stesso ticker su due borse DICHIARATE (grafico FX:EURUSD, campagna OANDA:EURUSD). Per il nucleo
-  // e' lo stesso mercato e non cambierebbe niente; per la piattaforma sono due feed, e ogni prova
-  // verrebbe misurata sull'altro e registrata sotto la campagna. Ci si ferma, senza cambiare ne'
-  // misurare niente: e' l'operatore a portare il grafico sul mercato giusto.
+  // stesso ticker su due borse DICHIARATE (grafico FX:EURUSD, campagna OANDA:EURUSD): due feed. Il
+  // nucleo cambierebbe mercato da se'; qui ci si ferma prima di dichiarare o misurare qualcosa: e'
+  // l'operatore a portare il grafico sul mercato giusto.
   const dueBorse = async (mercato, faseId) => {
     const sulGrafico = (await getChartState())?.symbol;
     if (!stessoSymbol(sulGrafico, mercato) || stessoMercato(sulGrafico, mercato)) return null;

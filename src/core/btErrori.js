@@ -5,22 +5,24 @@
  * riuscire, quindi non va consumata. `configurazione`: finche' non cambia la richiesta o la strategia
  * fallira' sempre. `esito`: tutto il resto (zero trade, errori imprevisti).
  *
- * L'elenco `ambiente` e i tetti sono gli stessi della piattaforma (app/Support/EnvironmentErrors.php),
+ * L'elenco `AMBIENTE` e i tetti sono gli stessi della piattaforma (app/Support/EnvironmentErrors.php),
  * che copre gli operatori con un MCP vecchio: si cambiano insieme.
  */
 const AMBIENTE = new Set([
   'period_not_applied', 'panel_not_open', 'window_hidden', 'symbol_not_applied',
   'timeframe_not_applied', 'report_not_synced', 'stale_metrics', 'deep_backtest_error',
+  'tradingview_unreachable', // caduta anche a meta' misura: la run torna in coda con questo motivo
 ]);
 
-// Ambiente anche questi, ma non sono mai il motivo di una run: capitano prima che parta, e resta in coda.
-const IRRAGGIUNGIBILE = new Set(['tradingview_unreachable', 'platform_unreachable']);
+// Ambiente anche questo, ma fuori dall'elenco condiviso: se la piattaforma non risponde, il motivo non le
+// arriva come `failed`. Una run ci torna in coda solo per mano nostra, dopo averne riletto lo stato.
+const PIATTAFORMA_GIU = 'platform_unreachable';
 
 const CONFIGURAZIONE = /^(unknown_input|version_mismatch|inputs_not_applied|readback_mismatch|study_runtime_error|commission_\w+|strategy_\w+)$/;
 
 /** @returns {'ambiente'|'configurazione'|'esito'} */
 export function classeErrore(kind) {
-  if (AMBIENTE.has(kind) || IRRAGGIUNGIBILE.has(kind)) return 'ambiente';
+  if (AMBIENTE.has(kind) || kind === PIATTAFORMA_GIU) return 'ambiente';
   return CONFIGURAZIONE.test(String(kind)) ? 'configurazione' : 'esito';
 }
 
@@ -30,4 +32,22 @@ export function classeErrore(kind) {
  */
 export function tettoTentativi(kind) {
   return kind === 'report_not_synced' || kind === 'deep_backtest_error' ? 1 : 3;
+}
+
+// chrome-remote-interface, il protocollo e connection.js quando la pagina o il collegamento non ci sono piu'.
+const TV_CADUTA = /\bCDP\b|WebSocket|ECONNREFUSED|ECONNRESET|socket hang up|No inspectable targets|No TradingView chart target|target (navigated or )?closed|context was destroyed|Cannot find (default execution )?context|Unable to capture screenshot/i;
+
+/**
+ * Il codice di un'eccezione di collegamento: `platform_unreachable`, `platform_rejected` (un rifiuto nel
+ * merito) o `tradingview_unreachable`. null = non e' un guasto di collegamento: un errore dentro la pagina
+ * (`JS evaluation error`) resta un errore vero, qualunque parola contenga.
+ */
+export function codiceGuasto(err) {
+  const testo = String(err?.message ?? err);
+  const rete = /^(?:GET|POST|PATCH|PUT) \S+ → (?:HTTP (\d+))?/.exec(testo); // forma di pinealgos.js
+  if (rete) {
+    const http = Number(rete[1]) || 0;
+    return http >= 400 && http < 500 && http !== 429 ? 'platform_rejected' : PIATTAFORMA_GIU;
+  }
+  return !/^JS evaluation error/.test(testo) && TV_CADUTA.test(testo) ? 'tradingview_unreachable' : null;
 }
