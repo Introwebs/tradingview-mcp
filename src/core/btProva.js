@@ -478,9 +478,6 @@ export async function misuraProva(run, amb) {
       const detail = `input del padre assenti sulla strategia viva: ${tradotti.unresolved.slice(0, 12).join(', ')}${tradotti.unresolved.length > 12 ? ` (+${tradotti.unresolved.length - 12})` : ''} — versione diversa?`;
       return { uscita: 'versione_diversa', detail, costo };
     }
-    if (tradotti.extraLogic.length) {
-      return { uscita: 'versione_diversa', detail: `la strategia viva ha input che il padre non ha: ${tradotti.extraLogic.join(', ')} — versione diversa?`, costo };
-    }
     requestedRisolti = tradotti.resolved;
   }
   const richiesti = { ...requestedRisolti, ...inputsCosto };

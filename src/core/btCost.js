@@ -163,8 +163,9 @@ export function resolveInputKeys(info, inputs) {
     const value = raw && typeof raw === 'object' && 'value' in raw ? raw.value : raw;
     let item = null;
     if (conNome(raw)) item = trovaPerNome(key, raw);
-    else if (raw && typeof raw === 'object' && 'value' in raw) {
-      // Voce incartata senza nome: stesso id solo se il tipo coincide (o non e' dichiarato).
+    else if (raw && typeof raw === 'object' && 'value' in raw && /^in_\d+$/.test(key)) {
+      // Voce incartata senza nome, chiave = id: stesso id solo se il tipo coincide (o non e' dichiarato).
+      // Una chiave che non e' un id (nome, `Nome (in_K)`) si risolve come nel dizionario per nome.
       const it = byId.get(key);
       item = it && (raw.type == null || raw.type === it.type) ? it : null;
     } else {

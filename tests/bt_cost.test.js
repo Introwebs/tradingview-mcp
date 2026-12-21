@@ -266,3 +266,10 @@ test('extraLogic si calcola solo se tutte le voci hanno il nome', () => {
   assert.deepEqual(resolveInputKeys(info, { A: 1 }).extraLogic, []);
   assert.deepEqual(resolveInputKeys(info, {}).extraLogic, []);
 });
+
+test('voce incartata senza nome con chiave per nome o "Nome (in_K)" si risolve come il dizionario', () => {
+  const info = [{ id: 'in_0', name: 'Risk/Reward', type: 'float' }, { id: 'in_7', name: 'Lunghezza', type: 'integer' }];
+  const r = resolveInputKeys(info, { 'Risk/Reward': { value: 2 }, 'Lunghezza (in_7)': { value: 5 } });
+  assert.deepEqual(r.resolved, { in_0: 2, in_7: 5 });
+  assert.deepEqual(r.unresolved, []);
+});
