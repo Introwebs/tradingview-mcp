@@ -37,6 +37,7 @@ import {
   verificaVersione as realVerificaVersione, caricaVersione as realCaricaVersione,
 } from './btVersione.js';
 import { grindSession as realGrindSession } from './backtest.js';
+import { guastoPagina as realGuastoPagina, causaVera } from './btPagina.js';
 
 const ATTESA_MS = 60000;
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -65,6 +66,8 @@ const FRASI = {
   readback_mismatch: () => 'Un valore della configurazione non si è applicato. Controllalo nelle impostazioni della strategia',
   silent_noop: () => 'TradingView non ha ricalcolato dopo il cambio degli input. Controllali nelle impostazioni della strategia',
   unknown_input: () => 'La configurazione ha input che la strategia sul grafico non ha. Controlla i nomi',
+  panel_unreadable: () => 'Il Tester di strategia non mostra numeri leggibili. Controlla che sia aperto sulla scheda delle metriche',
+  baseline_unavailable: () => 'Il Tester di strategia non mostrava numeri prima della misura. Aspetta che il grafico finisca di caricarsi',
   runtime_error: () => 'Errore imprevisto durante la misura',
   not_measured: () => 'La misura si è fermata senza un risultato',
 };
@@ -143,7 +146,10 @@ export async function misuraCampagna(opts, deps = {}) {
   try {
     return await esegui(opts, deps);
   } catch (e) {
-    return rispostaFermo(daEccezione(e));
+    const { kind, message } = daEccezione(e);
+    if (ESITI.has(kind)) return rispostaFermo(new Fermo(kind, message));
+    const vera = await causaVera({ kind, detail: message }, deps.guastoPagina);
+    return rispostaFermo(new Fermo(vera.kind, vera.detail));
   }
 }
 
@@ -159,6 +165,7 @@ async function esegui({ campaign_id, command_id = null }, deps) {
     attendiReportAggiornato = realAttendiReport, aggiornaReportSeObsoleto = realAggiornaReport,
     readDeepState = realReadDeepState, reportObsoleto = realReportObsoleto, segnoReport = segnoPerDefault(readDeepState),
     verificaVersione = realVerificaVersione, caricaVersione = realCaricaVersione, elencoStudi = realElencoStudi, grindSession = realGrindSession,
+    guastoPagina = realGuastoPagina,
     sleep = realSleep, now = () => performance.now(),
   } = deps;
   const nota = (m) => api.progress(command_id, m);
@@ -183,6 +190,9 @@ async function esegui({ campaign_id, command_id = null }, deps) {
   const { name } = await api.getProject(stato.project_id);
 
   // ── 2. La strategia e la sua versione ──
+  // Con l'account in uso altrove un'aggiunta resterebbe appesa: ci si ferma prima.
+  const pagina = await guastoPagina();
+  if (pagina) throw new Fermo(pagina.kind, pagina.detail);
   // Sul grafico una strategia sola: il pannello del tester mostra i numeri di una, e non dice quale.
   const strategie = async () => {
     const studi = await elencoStudi();
@@ -197,9 +207,15 @@ async function esegui({ campaign_id, command_id = null }, deps) {
     throw presenti.length - altre.length > 1 ? new Fermo('strategy_ambiguous', `Sul grafico «${name}» c'è più di una volta: lasciane una sola${altre.length ? ` e togli anche ${altre.map((s) => `«${s.name}»`).join(', ')}` : ''}`)
       : troppe(altre);
   }
-  if (presenti.length && !sua(presenti[0])) throw troppe(presenti);
+  // Il titolo puo' essere un altro (progetto rinominato): a dire se e' lei e' il codice.
+  const titolo = presenti[0]?.name ?? name;
+  if (presenti.length && !sua(presenti[0])) {
+    const { ok, motivo } = await verificaVersione({ entity_id: presenti[0].id, version_id: versione.id }, { api });
+    if (ok === false) throw troppe(presenti);
+    if (ok !== true) throw new Fermo('version_unverified', `Sul grafico c'è «${titolo}» e non riesco a controllare se è la strategia da misurare, «${name}»: se non è lei, toglila. Motivo: ${motivo}`);
+  }
 
-  const trovata = resolveStrategyEntity(await getChartState(), name);
+  const trovata = resolveStrategyEntity(await getChartState(), titolo);
   // Una strategia in errore puo' essere solo la versione sbagliata: prima si prova a mettere la giusta.
   const inErrore = trovata.error?.kind === 'strategy_in_error' ? trovata.error : null;
   const manca = !presenti.length && trovata.error?.kind === 'strategy_not_on_chart';
@@ -212,6 +228,7 @@ async function esegui({ campaign_id, command_id = null }, deps) {
     await nota(`Sul grafico la strategia non c'è: aggiungo la versione ${versione.version_number}`);
     const riferimento = await richiestaCorrente();
     const c = await caricaVersione({ nome: name, version_id: versione.id, riferimento }, { api });
+    if (!c.ok && !c.assente) throw new Fermo(c.guasto ?? 'tradingview_unreachable', `La strategia non è sul grafico e aggiungerla non è riuscito: ${c.motivo}`);
     if (!c.ok) throw new Fermo('strategy_not_on_chart', `La strategia non è sul grafico e non sono riuscito ad aggiungerla: ${c.motivo}. ${rimedioVersione(versione.version_number).split(', poi togli')[0]}`);
     // Senza riferimento non c'e' niente da superare, e su un grafico vuoto non c'erano numeri di prima.
     if (riferimento === null) await segnoReport.togli(c.entity_id);

@@ -43,6 +43,7 @@ import { resolveCommissionIds, resolveStrategyEntity } from './btCost.js';
 import { toFinalizePayload, fingerprint } from './btMetrics.js';
 import { classeErrore, tettoTentativi, codiceGuasto } from './btErrori.js';
 import { misuraProva, giornoISO, fpNotoO } from './btProva.js';
+import { guastoPagina as realGuastoPagina, causaVera } from './btPagina.js';
 import { risolviMappa, daApplicare } from './btMappa.js';
 import { portaVersione, fermoCampagna, verificaVersione as realVerificaVersione, caricaVersione as realCaricaVersione } from './btVersione.js';
 
@@ -98,6 +99,7 @@ export async function grindSession(opts, deps = {}) {
     readStrategyLoading = realReadStrategyLoading,
     readStudyStatus = realReadStudyStatus,
     readCommissionFor = realReadCommissionFor,
+    guastoPagina = realGuastoPagina,
     ensureVisibleFor = realEnsureVisibleFor,
     setStrategyVisibility = realSetStrategyVisibility,
     setSymbol = realSetSymbol,
@@ -182,6 +184,7 @@ export async function grindSession(opts, deps = {}) {
   // dove il motivo e' ancora vero.
   const pronto = await preparaTradingView();
   if (!pronto.ok) {
+    if (pronto.error.kind === 'session_disconnected') throw erroreDiPreparazione(pronto.error, `${pronto.error.detail}: il grind riparte dalle run pending.`);
     if (pronto.error.kind === 'window_hidden') throw erroreDiPreparazione(pronto.error, `${pronto.error.detail} Il grind riparte dalle run pending.`);
     throw erroreDiPreparazione(pronto.error, `${pronto.error.detail}. Aprilo (ui_open_panel strategy-tester) e rilancia: il grind riparte dalle run pending.`);
   }
@@ -263,7 +266,7 @@ export async function grindSession(opts, deps = {}) {
       },
       { api, nota: (m) => api.progress(command_id, m), verificaVersione, caricaVersione },
     );
-    if (v.errore) return { kind: 'version_mismatch', detail: v.errore };
+    if (v.errore) return causaVera({ kind: 'version_mismatch', detail: v.errore }, guastoPagina);
     versioneVista = versione.id;
     if (v.avviso) sullaVersione = { ...sullaVersione, version_warning: v.avviso };
     if (!v.caricata) return null;
@@ -354,6 +357,11 @@ export async function grindSession(opts, deps = {}) {
     stopped_reason = { kind, detail: fine ? detail : `${detail}. ${rimastaInCorso(run)}`, run_id: run.id, label: run.label ?? null };
     await api.progress(command_id, `⛔ run ${run.id}: ${detail} — mi fermo`);
   };
+  // Le uscite della misura che un guasto della pagina puo' aver causato, col loro codice.
+  const codiceUscita = (prova) => ({
+    contesto: prova.problema?.kind, report_prima: 'report_not_synced', report_dopo: 'report_not_synced',
+    studio_rotto: 'study_runtime_error', zero_trade: 'zero_trades', anomalia: prova.anomaly?.kind,
+  })[prova.uscita];
   /** Il dettaglio di un guasto di collegamento, senza il corpo della risposta. */
   const dettaglioGuasto = (kind, err) => (kind === 'platform_unreachable'
     ? `la piattaforma non ha risposto (${/HTTP \d+/.exec(err.message)?.[0] ?? 'connessione caduta'})`
@@ -483,6 +491,14 @@ export async function grindSession(opts, deps = {}) {
       // La misura della prova e' in btProva.js (la condivide lo strumento di fase). Qui restano gli
       // esiti: per ogni uscita gli stessi passi di prima, nello stesso ordine.
       const prova = await misuraProva(perNome ? { ...run, input_set: perNome.delta } : run, amb);
+      const codice = codiceUscita(prova);
+      if (codice) {
+        const vera = await causaVera({ kind: codice }, guastoPagina);
+        if (vera.kind !== codice) {
+          await fermaPerGuasto(run, vera.kind, vera.detail);
+          break ciclo;
+        }
+      }
       switch (prova.uscita) {
         case 'contesto': {
           const a = prova.problema;
@@ -559,7 +575,12 @@ export async function grindSession(opts, deps = {}) {
           // Circuit breaker: NON si ritenta qui e NON si va avanti a variare a caso. La run resta
           // failed col motivo reale, o torna in coda se il guasto e' di TradingView, e il controllo
           // torna al modello, che scala all'utente.
-          const { anomaly } = prova;
+          let { anomaly } = prova;
+          // Pannello illeggibile a pagina viva: colpa dello studio se e' in errore, altrimenti dell'ambiente.
+          if (anomaly.kind === 'runtime_error') {
+            const st = await readStudyStatus(entity_id).catch(() => null);
+            anomaly = st?.ok === false ? { kind: 'study_runtime_error', detail: st.error || 'errore di runtime' } : { kind: 'panel_unreadable', detail: anomaly.detail };
+          }
           const fine = await rimettiOFallisci(run, anomaly.kind, anomaly.detail);
           if (fine === 'coda') rows.push(rigaInCoda(run, anomaly.kind, anomaly.detail));
           stopped_reason = { ...anomaly, ...(!fine && { detail: `${anomaly.detail}. ${rimastaInCorso(run)}` }), run_id: run.id, label: run.label ?? null };
@@ -605,6 +626,11 @@ export async function grindSession(opts, deps = {}) {
       // (`target`), come btFase.js. Un valore che non era nel delta perche' gia' giusto puo' essersi
       // spostato, e allora i numeri non sono di questa configurazione: la run non si registra.
       if (perNome && !readbackMatches(perNome.target, prova.actual)) {
+        const vera = await causaVera({ kind: 'readback_mismatch' }, guastoPagina);
+        if (vera.kind !== 'readback_mismatch') {
+          await fermaPerGuasto(run, vera.kind, vera.detail);
+          break ciclo;
+        }
         const msg = 'readback_mismatch: i valori riletti non corrispondono alla configurazione della run';
         await api.markFailed(run.id, msg);
         failed++;
@@ -678,7 +704,8 @@ export async function grindSession(opts, deps = {}) {
       cron.segna('screenshot');
       if (!shot?.file_path) {
         // I numeri ci sono, manca la foto della pagina: rifarla ha senso, quindi e' un guasto di ambiente.
-        await fermaPerGuasto(run, 'tradingview_unreachable', 'lo scatto della curva equity non è riuscito');
+        const vera = await causaVera({ kind: 'tradingview_unreachable', detail: 'lo scatto della curva equity non è riuscito' }, guastoPagina);
+        await fermaPerGuasto(run, vera.kind, vera.detail);
         break ciclo;
       }
 
@@ -728,9 +755,10 @@ export async function grindSession(opts, deps = {}) {
 
       statoProva.prevFp = fingerprint(results.metrics);
     } catch (err) {
-      const guasto = codiceGuasto(err);
-      if (classeErrore(guasto) === 'ambiente') {
-        await fermaPerGuasto(run, guasto, dettaglioGuasto(guasto, err));
+      const guasto = codiceGuasto(err) ?? 'runtime_error';
+      const vera = await causaVera({ kind: guasto, detail: dettaglioGuasto(guasto, err) }, guastoPagina);
+      if (classeErrore(vera.kind) === 'ambiente') {
+        await fermaPerGuasto(run, vera.kind, vera.detail);
         break;
       }
       // Non si sa cosa sia andato storto, ma si sa che la run non deve restare `running`.

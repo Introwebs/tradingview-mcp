@@ -151,3 +151,14 @@ test('senza evaluate resta solo il pannello (test con pannello finto)', async ()
   assert.deepEqual(r, { ok: true });
   assert.deepEqual(log, ['p']);
 });
+
+test('account in uso su un altro dispositivo: ci si ferma subito, senza toccare niente', async () => {
+  const b = banco({ nascosta: true, editor: true });
+  const { evaluate } = b;
+  b.evaluate = async (e) => (e.includes('gopro') ? 'sessione' : evaluate(e));
+  const r = await esegui(b);
+  assert.equal(r.ok, false);
+  assert.equal(r.error.kind, 'session_disconnected');
+  assert.match(r.error.detail, /in uso su un altro dispositivo.*«Connetti»/);
+  assert.deepEqual([b.log, b.exprs], [[], []]);
+});

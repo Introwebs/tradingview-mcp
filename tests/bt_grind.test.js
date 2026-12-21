@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { grindSession } from '../src/core/backtest.js';
+import vm from 'node:vm';
 import { classeErrore, tettoTentativi } from '../src/core/btErrori.js';
+import { stessoMercato } from '../src/core/btProva.js';
+import { guastoPagina, causaVera } from '../src/core/btPagina.js';
 
 function makeDeps({ runs, metricsSeq, metricheFerme = false }) {
   const queue = [...runs];
@@ -560,7 +563,7 @@ test('periodo ristretto e pannello illeggibile: NON si ripiega sull API interna,
 
   assert.equal(out.executed, 0);
   assert.equal(finalized.length, 0);
-  assert.equal(out.stopped_reason.kind, 'runtime_error');
+  assert.equal(out.stopped_reason.kind, 'panel_unreadable');
   assert.match(out.stopped_reason.detail, /pannello/i);
 });
 
@@ -1871,7 +1874,7 @@ test('preparazione con una nota: arriva ad api.progress', async () => {
 // ── Un guasto di TradingView non consuma la run ────────────────────────────────────────────────
 
 test('classeErrore: ambiente, configurazione o esito; il tetto dei tentativi per codice', () => {
-  for (const k of ['period_not_applied', 'panel_not_open', 'window_hidden', 'symbol_not_applied', 'timeframe_not_applied', 'report_not_synced', 'stale_metrics', 'deep_backtest_error', 'tradingview_unreachable']) {
+  for (const k of ['period_not_applied', 'panel_not_open', 'window_hidden', 'symbol_not_applied', 'timeframe_not_applied', 'report_not_synced', 'stale_metrics', 'deep_backtest_error', 'tradingview_unreachable', 'panel_unreadable', 'baseline_unavailable', 'session_disconnected']) {
     assert.equal(classeErrore(k), 'ambiente', k);
     assert.equal(tettoTentativi(k), ['report_not_synced', 'deep_backtest_error'].includes(k) ? 1 : 3, k);
   }
@@ -2083,4 +2086,162 @@ test('stesso ticker su un\'altra borsa dichiarata: il grafico passa a quella del
   const nuda = banco('EURUSD');
   assert.equal((await grindSession(GRIND, nuda.deps)).executed, 1);
   assert.deepEqual(nuda.chiesti, [], 'senza borsa vale come prima');
+});
+
+// ── La pagina di TradingView ricaricata a meta' misura ───────────────────────────────────────────
+
+const CADUTA = { kind: 'tradingview_unreachable', detail: 'pagina caduta' };
+const SESSIONE = { kind: 'session_disconnected', detail: 'account in uso altrove' };
+const RICARICATA = "JS evaluation error: TypeError: Cannot read properties of undefined (reading '_activeChartWidgetWV')\n    at <anonymous>:3:40";
+
+test('pagina ricaricata dopo markRunning: in coda, sia riconosciuta dal messaggio sia dalla pagina', async () => {
+  for (const [messaggio, pronta] of [[RICARICATA, true], ["JS evaluation error: TypeError: Cannot read properties of null (reading 'getStudyById')", false]]) {
+    const { deps, v } = bancoCaduta();
+    deps.setInputs = async () => { throw new Error(messaggio); };
+    deps.guastoPagina = async () => (pronta ? null : CADUTA);
+    const out = await grindSession(GRIND, deps);
+    assert.deepEqual([v.status, out.stopped_reason.kind, out.failed], ['pending', 'tradingview_unreachable', 0], messaggio);
+  }
+  const { deps, v } = bancoCaduta();
+  deps.setInputs = async () => { throw new Error('JS evaluation error: TypeError: window.TradingViewApi.x is not a function'); };
+  deps.guastoPagina = async () => null;
+  assert.equal((await grindSession(GRIND, deps)).stopped_reason.kind, 'runtime_error');
+  assert.equal(v.status, 'failed');
+});
+
+test('caduta ingoiata dalle letture: niente run consumata, qualunque anomalia ne esca', async () => {
+  const casi = {
+    'report illeggibile': (d) => { d.readReportFor = async () => ({ success: false, metrics: {}, error: 'x' }); d.readPanelMetrics = async () => null; },
+    'valori spariti': (d) => { d.readInputValues = async () => ({}); },
+    'input non applicati': (d) => { d.setInputs = async () => ({ updated_inputs: {}, missing: ['in_0'] }); },
+  };
+  for (const [nome, rompi] of Object.entries(casi)) {
+    const { deps, v } = bancoCaduta();
+    rompi(deps);
+    deps.guastoPagina = async () => CADUTA;
+    const out = await grindSession({ ...GRIND, recalc_timeout_ms: 50, recalc_stable_checks: 1 }, deps);
+    assert.deepEqual([v.status, out.stopped_reason.kind], ['pending', 'tradingview_unreachable'], nome);
+    // A pagina viva il motivo e la classe restano i loro.
+    const vivo = bancoCaduta();
+    rompi(vivo.deps);
+    vivo.deps.guastoPagina = async () => null;
+    const o = await grindSession({ ...GRIND, recalc_timeout_ms: 50, recalc_stable_checks: 1 }, vivo.deps);
+    const atteso = { 'report illeggibile': ['pending', 'panel_unreadable'], 'valori spariti': ['failed', 'readback_mismatch'], 'input non applicati': ['failed', 'inputs_not_applied'] }[nome];
+    assert.deepEqual([vivo.v.status, o.stopped_reason.kind], atteso, nome);
+  }
+});
+
+test('pannello illeggibile con lo studio in errore: e\' lo studio, non l\'ambiente', async () => {
+  const { deps, v } = bancoCaduta();
+  let rotto = false;
+  const { setInputs } = deps;
+  deps.setInputs = async (a) => { rotto = true; return setInputs(a); };
+  deps.readStudyStatus = async () => (rotto ? { ok: false, type: 3, error: 'Division by zero' } : { ok: true, type: 0, error: null });
+  deps.readReportFor = async () => ({ success: false, metrics: {}, error: 'report non ancora calcolato' });
+  deps.readPanelMetrics = async () => null;
+  const out = await grindSession({ ...GRIND, recalc_timeout_ms: 50, recalc_stable_checks: 1 }, deps);
+  assert.deepEqual([v.status, out.stopped_reason.kind], ['failed', 'study_runtime_error']);
+  assert.match(v.errore, /Division by zero/);
+});
+
+test('pannello senza numeri di partenza: torna in coda, e al tetto si chiude', async () => {
+  for (const [attempts, atteso] of [[1, 'pending'], [3, 'failed']]) {
+    const { deps, v } = bancoCaduta();
+    const { nextRun } = deps.api;
+    deps.api.nextRun = async () => { const x = await nextRun(); return x && { ...x, attempts }; };
+    let scritto = false;
+    const { setInputs } = deps;
+    deps.setInputs = async (a) => { scritto = true; return setInputs(a); };
+    deps.readReportFor = async () => (scritto ? { success: true, metrics: M() } : { success: true, metrics: {} });
+    deps.readPanelMetrics = async () => null;
+    const out = await grindSession({ ...GRIND, recalc_timeout_ms: 50, recalc_stable_checks: 1 }, deps);
+    assert.deepEqual([v.status, out.stopped_reason.kind], [atteso, 'baseline_unavailable']);
+  }
+});
+
+test('feed ritardato della stessa borsa: e\' lo stesso mercato', async () => {
+  const { deps, chart, finalized } = makeDeps({ runs: [{ id: 1, symbol: 'EUREX:FDXS1!', timeframe: '15', input_set: { in_0: 42 } }], metricsSeq: [M(), M({ net_profit: 200 }), M({ net_profit: 300 })] });
+  chart.symbol = 'FX:EURUSD';
+  deps.setSymbol = async () => { chart.symbol = 'EUREX_DLY:FDXS1!'; };
+  const out = await grindSession(GRIND, deps);
+  assert.deepEqual([out.executed, out.stopped_reason], [1, null]);
+  assert.equal(finalized[0].payload.symbol, 'EUREX:FDXS1!');
+});
+
+test('stessoMercato: _DLY non conta, da nessuna parte; un\'altra borsa si', () => {
+  for (const [a, b, atteso] of [
+    ['EUREX:FDXS1!', 'EUREX_DLY:FDXS1!', true], ['eurex_dly:FDXS1!', 'EUREX:FDXS1!', true], ['EUREX_DLY:FDXS1!', 'FDXS1!', true],
+    ['EUREX_DLY:FDXS1!', 'EUREX_DLY:FDXS1!', true], ['FX:EURUSD', 'OANDA:EURUSD', false], ['FX_DLY:EURUSD', 'OANDA:EURUSD', false],
+    ['EUREX_DLY:FDXS1!', 'EUREX:FDXM1!', false], ['X:A_DLY', 'X:A', false],
+  ]) assert.equal(stessoMercato(a, b), atteso, `${a} ${b}`);
+});
+
+// ── Account in uso su un altro dispositivo ───────────────────────────────────────────────────────
+
+const TESTO_SESSIONE = 'Sessione disconnessaLa sessione è terminata perché l\'account è stato richiamato da un altro browser o dispositivo.ChiusuraConnetti';
+
+test('guastoPagina: la finestra della sessione, non un\'offerta; il grafico che manca; mai per un dubbio', async () => {
+  const conGrafico = { TradingViewApi: { _activeChartWidgetWV: { value: () => ({}) } } };
+  const leggi = async (dialoghi, window = conGrafico) => {
+    const premuti = [];
+    const nodi = dialoghi.map(([textContent, visibile]) => ({
+      textContent, getClientRects: () => (visibile ? [{}] : []), querySelectorAll: () => { premuti.push('bottoni'); return []; }, click: () => premuti.push('click'),
+    }));
+    const document = { querySelectorAll: (q) => { assert.equal(q, '[data-dialog-name="gopro"]'); return nodi; } };
+    const g = await guastoPagina({ evaluate: async (e) => vm.runInNewContext(e, { window, document }) });
+    assert.deepEqual(premuti, [], 'si legge soltanto');
+    return g?.kind ?? null;
+  };
+  assert.equal(await leggi([[TESTO_SESSIONE, true]]), 'session_disconnected');
+  assert.equal(await leggi([['Session disconnected. Your session ended because…', true]]), 'session_disconnected');
+  assert.equal(await leggi([[TESTO_SESSIONE, false]]), null, 'nascosta');
+  assert.equal(await leggi([['Passa a Premium: più indicatori, più dispositivi in una sessione', true]]), null, 'offerta');
+  assert.equal(await leggi([]), null);
+  assert.equal(await leggi([], {}), 'tradingview_unreachable');
+  assert.equal(await leggi([], { TradingViewApi: { _activeChartWidgetWV: { value: () => null } } }), 'tradingview_unreachable');
+  assert.equal(await leggi([[TESTO_SESSIONE, true]], {}), 'session_disconnected', 'la sessione spiega di piu\'');
+  const lancia = (m) => guastoPagina({ evaluate: async () => { throw new Error(m); } });
+  assert.equal((await lancia('CDP connection failed')).kind, 'tradingview_unreachable');
+  assert.equal(await lancia('altro'), null);
+});
+
+test('causaVera: la sessione sostituisce ogni motivo, la pagina caduta solo quelli che non sono gia\' ambiente', async () => {
+  const con = (g) => async (kind) => (await causaVera({ kind, detail: 'd' }, async () => g)).kind;
+  assert.equal(await con(SESSIONE)('report_not_synced'), 'session_disconnected');
+  assert.equal(await con(SESSIONE)('version_mismatch'), 'session_disconnected');
+  assert.equal(await con(CADUTA)('report_not_synced'), 'report_not_synced');
+  assert.equal(await con(CADUTA)('version_mismatch'), 'tradingview_unreachable');
+  assert.equal(await con(null)('version_mismatch'), 'version_mismatch');
+  assert.equal((await causaVera({ kind: 'x', detail: 'd' }, async () => { throw new Error('y'); })).kind, 'x');
+});
+
+test('sessione presa da un altro dispositivo a meta\' run: in coda col motivo vero, qualunque cosa si veda', async () => {
+  const casi = {
+    contesto: (d) => { d.setTimeframe = async () => {}; d.getChartState = async () => ({ symbol: 'EURUSD', resolution: '60' }); },
+    'pannello illeggibile': (d) => { d.readReportFor = async () => ({ success: false, metrics: {} }); d.readPanelMetrics = async () => null; },
+    'zero trade': (d) => { d.readReportFor = async () => ({ success: true, metrics: { total_trades: 0 } }); d.readPanelMetrics = async () => ({ success: true, metrics: { total_trades: 0 } }); },
+    'input non applicati': (d) => { d.setInputs = async ({ inputs }) => ({ updated_inputs: inputs, missing: [] }); },
+    scatto: (d) => { d.captureScreenshot = async () => ({ file_path: null }); },
+    eccezione: (d) => { d.setInputs = async () => { throw new Error('boh'); }; },
+  };
+  for (const [nome, rompi] of Object.entries(casi)) {
+    const { deps, v } = bancoCaduta();
+    rompi(deps);
+    deps.guastoPagina = async () => SESSIONE;
+    const out = await grindSession(GRIND, deps);
+    assert.deepEqual([v.status, out.stopped_reason?.kind, out.failed, v.backtest], ['pending', 'session_disconnected', 0, 0], nome);
+    assert.match(v.errore, /^session_disconnected: /);
+  }
+});
+
+test('sessione presa da un altro dispositivo: la versione che non si carica dice il motivo vero', async () => {
+  const { deps, v } = bancoCaduta();
+  const { nextRun } = deps.api;
+  deps.api.nextRun = async () => { const x = await nextRun(); return x && { ...x, expected_version: { id: 16, version_number: '1.6.0', load: true } }; };
+  deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+  deps.caricaVersione = async () => ({ ok: false, motivo: 'nessuna risposta in tempo' });
+  deps.guastoPagina = async () => SESSIONE;
+  const out = await grindSession(GRIND, deps);
+  assert.deepEqual([v.status, out.stopped_reason.kind], ['pending', 'session_disconnected']);
+  assert.doesNotMatch(out.stopped_reason.detail, /script nuovo/);
 });

@@ -304,13 +304,15 @@ async function cercaVersione(scriptId, code, evaluate) {
     else if (normalizzaCodice(r.source) === code) return { versione };
   }
   return {
+    illeggibili,
     motivo: `nessuna delle ultime ${ultima - fondo + 1} versioni salvate su TradingView ha quel codice`
       + (illeggibili ? ` (${illeggibili} non si sono potute leggere)` : ''),
   };
 }
 
 /**
- * Lo script salvato che ha il codice dato: `{ script_id, versione }` o `{ motivo }`. Di quelli col nome della
+ * Lo script salvato che ha il codice dato: `{ script_id, versione }` o `{ motivo, assente? }`. `assente`: si
+ * e' letto tutto e non c'e'; senza, un'altra volta si puo' trovare. Di quelli col nome della
  * strategia si guardano tutte le versioni, degli altri solo l'ultima: il nome dello script e' libero.
  */
 async function cercaScript(nome, code, evaluate) {
@@ -318,15 +320,20 @@ async function cercaScript(nome, code, evaluate) {
   if (!salvati) return { motivo: 'l\'elenco degli script salvati su TradingView non si legge' };
   const atteso = String(nome ?? '').trim().toLowerCase();
   const suo = (s) => s.nomi.some((n) => n.trim().toLowerCase() === atteso);
+  let illeggibili = 0;
   for (const s of salvati.filter(suo)) {
-    const { versione } = await cercaVersione(s.id, code, evaluate);
+    const { versione, illeggibili: n = 1 } = await cercaVersione(s.id, code, evaluate);
+    illeggibili += n;
     if (versione) return { script_id: s.id, versione };
   }
   for (const s of salvati.filter((x) => !suo(x))) {
     const versione = `${s.ultima}.0`;
-    if (normalizzaCodice((await leggiSorgente(s.id, versione, evaluate)).source) === code) return { script_id: s.id, versione };
+    const r = await leggiSorgente(s.id, versione, evaluate);
+    if (r.motivo) illeggibili += 1;
+    else if (normalizzaCodice(r.source) === code) return { script_id: s.id, versione };
   }
-  return { motivo: 'nessuno degli script salvati in questo account TradingView ha quel codice' };
+  const motivo = 'nessuno degli script salvati in questo account TradingView ha quel codice';
+  return illeggibili ? { motivo: `${motivo} (${illeggibili} non si sono potuti leggere)` } : { motivo, assente: true };
 }
 
 /**
@@ -346,7 +353,8 @@ async function cercaScript(nome, code, evaluate) {
  *
  * `riferimento`: la richiesta di backtest letta prima del carico, per il segno «report da provare».
  *
- * @returns {Promise<{ok: true, entity_id, script_id, tv_version, version_number, proprieta_default?, input_diversi?} | {ok: false, motivo}>}
+ * @returns {Promise<{ok: true, entity_id, script_id, tv_version, version_number, proprieta_default?, input_diversi?} | {ok: false, motivo, assente?, guasto?}>}
+ *   `assente`: lo script cercato non e' fra i salvati. `guasto`: il codice, se la colpa e' della piattaforma.
  */
 export async function caricaVersione({ script_id = null, nome = null, version_id, entity_id = null, mantieni_proprieta = false, riferimento = null }, deps = {}) {
   const {
@@ -357,10 +365,10 @@ export async function caricaVersione({ script_id = null, nome = null, version_id
   const attesa = { evaluate, sleep, now, timeoutMs };
 
   const atteso = await codiceAtteso(version_id, api);
-  if (!atteso.code) return no(atteso.motivo);
+  if (!atteso.code) return { ...no(atteso.motivo), guasto: 'platform_unreachable' };
   const cercata = entity_id ? await cercaVersione(script_id, atteso.code, evaluate) : await cercaScript(nome, atteso.code, evaluate);
   const { versione } = cercata;
-  if (!versione) return no(cercata.motivo);
+  if (!versione) return { ...no(cercata.motivo), ...(cercata.assente && { assente: true }) };
   script_id ??= cercata.script_id;
 
   // L'elenco di prima serve a riconoscere cio' che si e' aggiunto anche quando TradingView non ne
@@ -384,8 +392,9 @@ export async function caricaVersione({ script_id = null, nome = null, version_id
           : '; sul grafico non c\'è più nessuna delle due: rimetti la strategia a mano'));
       }
     }
+    // Uno studio rimasto a meta' (l'inserimento non ha mai risposto) puo' non dire ancora il suo script.
     const aggiunti = async () => ((await elencoStudi(evaluate)) || [])
-      .filter((s) => s.id === nuovo || (!idPrima.has(s.id) && s.script_id === script_id)).map((s) => s.id);
+      .filter((s) => s.id === nuovo || (!idPrima.has(s.id) && (!s.script_id || s.script_id === script_id))).map((s) => s.id);
     const daTogliere = new Set(await aggiunti());
     if (nuovo) daTogliere.add(nuovo);
     for (const id of daTogliere) await togliStudio(id, evaluate);

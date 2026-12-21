@@ -42,7 +42,7 @@ function pagina({
   let n = 0;
   let sparisce = false;
   const chart = {
-    getAllStudies: () => { if (!listaOk) throw new Error('x'); return studi.map((s) => ({ id: s.id(), name: s.metaInfo().description })); },
+    getAllStudies: () => { if (!listaOk) throw new Error('x'); return studi.map((s) => { let name = null; try { name = s.metaInfo().description; } catch { /* a meta' */ } return { id: s.id(), name }; }); },
     getStudyById: (id) => {
       if (sparisce && id === 'old' && --dopoAttese < 0) studi = studi.filter((x) => x.id() !== 'old');
       const s = studi.find((x) => x.id() === id); if (!s) throw new Error('no study');
@@ -68,6 +68,7 @@ function pagina({
           studi.push(s);
           return s;
         };
+        if (inserisci === 'appesa') { aggiungi(); studi[studi.length - 1].metaInfo = () => { throw new Error('non pronto'); }; return new Promise(() => {}); }
         if (inserisci === 'tardi') { await new Promise((r) => setTimeout(r, 60)); return aggiungi(); }
         const s = aggiungi();
         return inserisci === 'orfano' ? null : s; // orfano: aggiunto al grafico, ma senza dirlo
@@ -457,6 +458,7 @@ test('grafico senza strategia: uno script con un altro nome vale solo per la sua
   const vecchia = pagina({ suGrafico: [], nomeScript: 'Copia' });
   const r = await caricaVersione(INSERISCI, deps(vecchia));
   assert.match(r.motivo, /nessuno degli script salvati/);
+  assert.equal(r.assente, true);
   assert.deepEqual(vecchia.visto.inserite, []);
 });
 
@@ -465,5 +467,37 @@ test('grafico senza strategia: aggiunta sbagliata o in errore, si toglie', async
     const p = pagina({ suGrafico: [], ...extra });
     assert.equal((await caricaVersione(INSERISCI, deps(p))).ok, false, JSON.stringify(extra));
     assert.deepEqual(p.studi(), [], JSON.stringify(extra));
+  }
+});
+
+test('grafico senza strategia: solo una ricerca completa dice che lo script non c\'e\'', async () => {
+  const passeggeri = {
+    'elenco non letto': [pagina({ suGrafico: [], facade: 'giu' }), {}],
+    'nessuna risposta in tempo': [pagina({ suGrafico: [], inserisci: 'null' }), {}],
+  };
+  for (const [nome, [p]] of Object.entries(passeggeri)) {
+    const r = await caricaVersione(INSERISCI, deps(p));
+    assert.deepEqual([r.ok, r.assente], [false, undefined], nome);
+  }
+  // Un sorgente che non si legge: poteva essere quello.
+  const p = pagina({ suGrafico: [], nomeScript: 'Copia' });
+  const { evaluate } = p;
+  p.evaluate = async (e, o) => (e.includes('/get/') ? { motivo: 'HTTP 503' } : evaluate(e, o));
+  const r = await caricaVersione(INSERISCI, deps(p));
+  assert.equal(r.assente, undefined);
+  assert.match(r.motivo, /non si sono potuti leggere/);
+  // La piattaforma che non da' il codice si distingue da TradingView.
+  const giu = await caricaVersione(INSERISCI, { ...deps(pagina({ suGrafico: [] })), api: { versionCode: async () => { throw new Error('GET /x → HTTP 503: corpo'); } } });
+  assert.deepEqual([giu.ok, giu.assente, giu.guasto], [false, undefined, 'platform_unreachable']);
+});
+
+test('inserimento che non risponde mai: lo studio aggiunto a meta\' si toglie, gli altri restano', async () => {
+  for (const suGrafico of [[], [{ id: 'old', script_id: ID, ver: '3.0' }, { id: 'rsi', script_id: 'STD;RSI', strategia: false }]]) {
+    const p = pagina({ suGrafico, inserisci: 'appesa' });
+    const base = suGrafico.length ? { script_id: ID, version_id: 16, entity_id: 'old' } : INSERISCI;
+    const r = await caricaVersione(base, { ...deps(p), timeoutMs: 30 });
+    assert.equal(r.ok, false);
+    assert.match(r.motivo, /nessuna risposta in tempo/);
+    assert.deepEqual(p.chart.getAllStudies().map((s) => s.id), suGrafico.map((s) => s.id));
   }
 });

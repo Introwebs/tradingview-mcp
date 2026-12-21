@@ -43,6 +43,7 @@ import { buildInputsPayload } from './btInputs.js';
 import { resolveStrategyEntity } from './btCost.js';
 import { toFinalizePayload, fingerprint } from './btMetrics.js';
 import { misuraProva, fpNotoO, stessoSymbol, stessoMercato } from './btProva.js';
+import { guastoPagina as realGuastoPagina } from './btPagina.js';
 import { risolviMappa, verificaMappa, daApplicare, configLetta, chiaveMappa } from './btMappa.js';
 import { creaRegistro } from './btRegistro.js';
 import { verificaVersione as realVerificaVersione, avvisoNonVerificata, fermoCampagna } from './btVersione.js';
@@ -136,6 +137,7 @@ const MOTIVI = {
   symbol_not_applied: 'il grafico non è passato al mercato della campagna',
   timeframe_not_applied: 'il grafico non è passato al timeframe della campagna',
   period_not_applied: 'TradingView non ha applicato il periodo della prova',
+  session_disconnected: 'l\'account TradingView è in uso su un altro dispositivo',
   panel_not_open: 'il pannello Strategy Tester non si è aperto',
   // Dalla piattaforma.
   phase_open: 'c\'è già una fase con prove da fare',
@@ -200,6 +202,7 @@ export async function eseguiFase(opts, deps = {}) {
     readPeriodReport = realReadPeriodReport,
     ensureTesterPanel = realEnsureTesterPanel,
     preparaTradingView = preparaPerDefault(ensureTesterPanel),
+    guastoPagina = realGuastoPagina,
     aggiornaReportSeObsoleto = realAggiornaReport,
     attendiReportAggiornato = realAttendiReport,
     readDeepState = realReadDeepState,
@@ -514,6 +517,7 @@ export async function eseguiFase(opts, deps = {}) {
   // 4. Come grindSession: pannello, strategia visibile, studio non rotto, impronta di partenza.
   const pronto = await preparaTradingView();
   if (!pronto.ok) {
+    if (pronto.error.kind === 'session_disconnected') throw erroreDiPreparazione(pronto.error, `${pronto.error.detail}: richiama bt_phase con phase_id ${esito.phase_id}, riparte dalle prove mancanti.`);
     if (pronto.error.kind === 'window_hidden') throw erroreDiPreparazione(pronto.error, `${pronto.error.detail} Richiama bt_phase con phase_id ${esito.phase_id}: riparte dalle prove mancanti.`);
     throw erroreDiPreparazione(pronto.error, `${pronto.error.detail}. Aprilo (ui_open_panel strategy-tester) e richiama bt_phase con phase_id ${esito.phase_id}: riparte dalle prove mancanti.`);
   }
@@ -649,6 +653,14 @@ export async function eseguiFase(opts, deps = {}) {
       } catch (err) {
         riga = null;
         stop = { kind: 'runtime_error', detail: `eccezione durante la prova: ${err.message}` };
+      }
+      // Con l'account in uso altrove il motivo e' quello, e uno zero trade non e' un risultato.
+      if (stop || riga?.status === 'zero_trades') {
+        const g = await guastoPagina().catch(() => null);
+        if (g?.kind === 'session_disconnected') {
+          riga = null;
+          stop = { kind: g.kind, detail: `${g.detail}: richiama bt_phase con phase_id ${esito.phase_id}, riparte dalle prove mancanti.` };
+        }
       }
       const duration_ms = cron.chiudi()?.totale_ms ?? null;
 

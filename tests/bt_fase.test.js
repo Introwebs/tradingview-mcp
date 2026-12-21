@@ -455,6 +455,14 @@ test('uscite del nucleo: la strategia si rompe a meta fase', async () => {
   assert.deepEqual([out.zero_trades, out.failed], [0, 1]);
 });
 
+test('account in uso su un altro dispositivo: ferma la fase col motivo vero, e uno zero trade non si registra', async () => {
+  const b = banco({ metricsSeq: [M(), Z] });
+  b.deps.guastoPagina = async () => ({ kind: 'session_disconnected', detail: 'account in uso altrove' });
+  const out = await eseguiFase({ campaign_id: 3, type: 'management', trials: tre, entity_id: 'ent1' }, b.deps);
+  assert.deepEqual([out.stopped_reason.kind, out.zero_trades, out.failed], ['session_disconnected', 0, 1]);
+  assert.match(out.stopped_reason.detail, /altrove.*richiama bt_phase/);
+});
+
 test('uscite del nucleo: un anomalia ferma con il suo kind', async () => {
   const b = banco({ metricsSeq: [M()] });
   b.deps.readInputValues = async () => ({ in_0: 1, in_40: 10000 });   // il set non si vede mai

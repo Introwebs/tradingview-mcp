@@ -35,6 +35,7 @@ import {
 import { resolveStrategyEntity, resolveInputKeys } from './btCost.js';
 import { fingerprint } from './btMetrics.js';
 import { rimedioRifiutoTv, sincronizzaDopoVersione, spiegaReportMancante } from './btDeep.js';
+import { guastoPagina as realGuastoPagina } from './btPagina.js';
 import { portaVersione, verificaVersione as realVerificaVersione, caricaVersione as realCaricaVersione } from './btVersione.js';
 
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -130,14 +131,19 @@ export async function applyBacktest(opts, deps = {}) {
     readStudyStatus = realReadStudyStatus, ensureVisibleFor = realEnsureVisibleFor, sleep = realSleep,
     readDeepState = realReadDeepState, reportObsoleto = realReportObsoleto, now = () => performance.now(),
     segnoReport = segnoPerDefault(readDeepState),
-    verificaVersione = realVerificaVersione, caricaVersione = realCaricaVersione,
+    verificaVersione = realVerificaVersione, caricaVersione = realCaricaVersione, guastoPagina = realGuastoPagina,
   } = deps;
   if (!backtest_id) throw new Error('backtest_id è obbligatorio');
   if (!api || typeof api.getBacktest !== 'function') throw new Error('deps.api.getBacktest è obbligatorio');
   const nota = async (m) => { if (typeof api.progress === 'function') await api.progress(command_id, m); };
   // Cosa e' successo alla versione sul grafico: va in ogni risposta, anche in un rifiuto successivo.
   let sullaVersione = {};
-  const fail = (kind, detail, extra = {}) => rifiuto(kind, detail, { ...extra, ...sullaVersione });
+  const fail = async (kind, detail, extra = {}) => {
+    // Con l'account in uso altrove ogni passo fallisce a modo suo: il motivo vero e' uno solo.
+    const g = await guastoPagina().catch(() => null);
+    const vera = g?.kind === 'session_disconnected' ? g : { kind, detail };
+    return rifiuto(vera.kind, vera.detail, { ...extra, ...sullaVersione });
+  };
 
   // Il report si aspetta sulla RICHIESTA di backtest esteso, non sul banner ne' sui numeri: vedi
   // btDeep.js. Dove il modello di TradingView non e' leggibile (`disponibile: false`) restano le
@@ -156,7 +162,7 @@ export async function applyBacktest(opts, deps = {}) {
     : ['report_not_synced', `${spiegaReportMancante(sinc.motivo).cosa}: le metriche sul pannello sono di una configurazione precedente. ${spiegaReportMancante(sinc.motivo).rimedio}, poi rilancia.`]);
 
   const bt = await api.getBacktest(backtest_id);
-  if (!bt) return fail('backtest_not_found', `backtest #${backtest_id} non trovato`);
+  if (!bt) return rifiuto('backtest_not_found', `backtest #${backtest_id} non trovato`);
 
   const ris = resolveStrategyEntity(await getChartState(), bt.strategy_name);
   // Una strategia in errore puo' essere solo la versione sbagliata: se quella giusta si conosce, prima
@@ -173,7 +179,9 @@ export async function applyBacktest(opts, deps = {}) {
   if (bt.project_version?.id) {
     // Il riferimento sta nel pannello del tester: chiuso, non si leggerebbe, e dopo il carico non ci
     // sarebbe modo di pretendere un report nuovo. Se non si apre lo dice il controllo piu' sotto.
-    try { await preparaTradingView(); } catch { /* idem */ }
+    let primo = null;
+    try { primo = await preparaTradingView(); } catch { /* idem */ }
+    if (primo?.error?.kind === 'session_disconnected') return fail(primo.error.kind, primo.error.detail);
     const richiesta = await richiestaCorrente();
     const v = await portaVersione(
       { entity_id, versione: bt.project_version, soggetto: 'Il backtest è', riferimento: richiesta },
@@ -237,7 +245,7 @@ export async function applyBacktest(opts, deps = {}) {
   // falliva con "pulsante non presente". Il grind lo fa da sempre a inizio giro; qui mancava.
   const pronto = await preparaTradingView();
   if (!pronto.ok) {
-    if (pronto.error.kind === 'window_hidden') return fail('window_hidden', pronto.error.detail);
+    if (['window_hidden', 'session_disconnected'].includes(pronto.error.kind)) return fail(pronto.error.kind, pronto.error.detail);
     return fail('panel_not_open', `${pronto.error.detail}. Aprilo su TradingView (Strategy Tester, in basso) e rilancia: senza quel pannello il periodo di test non e' impostabile ne' leggibile.`);
   }
   if (pronto.nota) await nota(pronto.nota);

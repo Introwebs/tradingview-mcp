@@ -659,3 +659,20 @@ test('versione caricata e nessuna Proprieta archiviata → avviso; con le Propri
     if (atteso) assert.match(out.properties_warning, /Nessuna Proprietà.*quelle scritte nel codice/);
   }
 });
+
+test('account in uso altrove: nessun carico e nessun input, col motivo vero', async () => {
+  const errore = { kind: 'session_disconnected', detail: 'L\'account TradingView è in uso su un altro dispositivo' };
+  const { deps } = makeDeps({ bt: { ...BT, project_version: { id: 16, version_number: '1.6.0' } } });
+  const fatti = [];
+  deps.preparaTradingView = async () => ({ ok: false, error: errore });
+  deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+  deps.caricaVersione = async () => { fatti.push('carica'); return { ok: false, motivo: 'nessuna risposta in tempo' }; };
+  deps.setInputs = async () => { fatti.push('input'); };
+  const r = await applyBacktest({ backtest_id: BT.id }, deps);
+  assert.deepEqual([r.stopped_reason?.kind ?? r.kind ?? r.error?.kind, fatti], ['session_disconnected', []]);
+  // Presa durante il carico.
+  deps.preparaTradingView = async () => ({ ok: true });
+  deps.guastoPagina = async () => errore;
+  const q = await applyBacktest({ backtest_id: BT.id }, deps);
+  assert.equal(q.stopped_reason?.kind ?? q.kind ?? q.error?.kind, 'session_disconnected');
+});

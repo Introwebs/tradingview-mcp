@@ -8,7 +8,7 @@
  * completa riesce lo stesso; altrove resta vero con la finestra davanti), quindi da solo non
  * ferma la misura: `window_hidden` solo se la pagina e' ancora nascosta E il pannello non si apre.
  *
- * Ordine: finestra "salvare lo script?" rimasta aperta annullata -> finestra visibile -> editor chiuso (solo se pulito) -> pannello del tester -> attesa che
+ * Ordine: account in uso altrove -> ci si ferma senza toccare niente; finestra "salvare lo script?" rimasta aperta annullata -> finestra visibile -> editor chiuso (solo se pulito) -> pannello del tester -> attesa che
  * il suo contenuto sia montato. Ogni passo che dipende da TradingView e' opzionale: senza `evaluate`
  * resta solo il pannello (i test e i chiamanti con il pannello iniettato).
  */
@@ -17,6 +17,7 @@ import { ensureTesterPanel as realEnsureTesterPanel } from './btPanel.js';
 import { attendiPulsantePeriodo } from './btPeriod.js';
 import { FIND_MODIFICHE, chiudiFinestraRimasta } from './pine.js';
 import { trovaServizio } from './tvServizi.js';
+import { guastoPagina } from './btPagina.js';
 
 const dormi = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -57,6 +58,9 @@ export async function preparaTradingView({ client, evaluate, ensureTesterPanel, 
   let ancoraNascosta = false;
 
   if (evaluate) {
+    const guasto = await guastoPagina({ evaluate });
+    if (guasto?.kind === 'session_disconnected') return { ok: false, error: guasto };
+
     // Una domanda di TradingView rimasta aperta coprirebbe il tester. Se non si chiude si prosegue, con una nota.
     const occupata = await chiudiFinestraRimasta({ evaluate, sleep }).catch(() => null);
     if (occupata) note.push(occupata);

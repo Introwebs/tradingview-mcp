@@ -12,6 +12,8 @@ const AMBIENTE = new Set([
   'period_not_applied', 'panel_not_open', 'window_hidden', 'symbol_not_applied',
   'timeframe_not_applied', 'report_not_synced', 'stale_metrics', 'deep_backtest_error',
   'tradingview_unreachable', // caduta anche a meta' misura: la run torna in coda con questo motivo
+  'session_disconnected', // l'account e' in uso su un altro dispositivo
+  'panel_unreadable', 'baseline_unavailable', // il Tester non mostra numeri leggibili, a pagina viva
 ]);
 
 // Ambiente anche questo, ma fuori dall'elenco condiviso: se la piattaforma non risponde, il motivo non le
@@ -36,11 +38,14 @@ export function tettoTentativi(kind) {
 
 // chrome-remote-interface, il protocollo e connection.js quando la pagina o il collegamento non ci sono piu'.
 const TV_CADUTA = /\bCDP\b|WebSocket|ECONNREFUSED|ECONNRESET|socket hang up|No inspectable targets|No TradingView chart target|target (navigated or )?closed|context was destroyed|Cannot find (default execution )?context|Unable to capture screenshot/i;
+// La pagina risponde ma si sta ricaricando: l'API del grafico non c'e' ancora.
+const TV_IN_CARICAMENTO = /reading '_activeChartWidgetWV'|TradingViewApi is not defined/;
 
 /**
  * Il codice di un'eccezione di collegamento: `platform_unreachable`, `platform_rejected` (un rifiuto nel
  * merito) o `tradingview_unreachable`. null = non e' un guasto di collegamento: un errore dentro la pagina
- * (`JS evaluation error`) resta un errore vero, qualunque parola contenga.
+ * (`JS evaluation error`) resta un errore vero, qualunque parola contenga, salvo se a mancare e' l'API del
+ * grafico. Con gli altri messaggi lo dice `guastoPagina` (btPagina.js).
  */
 export function codiceGuasto(err) {
   const testo = String(err?.message ?? err);
@@ -49,5 +54,6 @@ export function codiceGuasto(err) {
     const http = Number(rete[1]) || 0;
     return http >= 400 && http < 500 && http !== 429 ? 'platform_rejected' : PIATTAFORMA_GIU;
   }
+  if (TV_IN_CARICAMENTO.test(testo)) return 'tradingview_unreachable';
   return !/^JS evaluation error/.test(testo) && TV_CADUTA.test(testo) ? 'tradingview_unreachable' : null;
 }

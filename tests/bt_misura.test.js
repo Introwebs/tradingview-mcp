@@ -65,7 +65,7 @@ function scena({
     verificaVersione: async () => { log.push('versione'); return { script_id: 'USER;a', tv_version: '3.0', ...(p.entity === 'ent2' ? { ok: true } : versione) }; },
     caricaVersione: async (a) => {
       log.push('carica');
-      if (!carica) return { ok: false, motivo: 'non è fra quelle salvate' };
+      if (!carica) return { ok: false, motivo: 'non è fra quelle salvate', ...(!a.entity_id && { assente: true }) };
       p.entity = 'ent2'; p.studiAdesso = [{ id: 'ent2', name: 'S' }]; p.carico = a; segni.set('ent2', a.riferimento ?? null); tv.cambiaVersione(1, 0);
       return { ok: true, entity_id: 'ent2', tv_version: '2.0', ...(!a.entity_id && { proprieta_default: true }) };
     },
@@ -187,11 +187,11 @@ test('valore di adesso non leggibile: non ci si scrive sopra; vuoto con default 
 
 test('un\'altra strategia sul grafico, con o senza la sua: rifiuto prima di toccare qualcosa', async () => {
   for (const studi of [[{ id: 'ent1', name: 'S' }, { id: 'x', name: 'Altra' }], [{ id: 'x', name: 'Altra' }]]) {
-    const s = scena({ studi, carica: true });
+    const s = scena({ studi, carica: true, versione: { ok: false } });
     const r = await s.via();
     assert.equal(r.classe, 'configurazione');
     assert.match(r.error, /^strategy_ambiguous: .*«S».*«Altra»/);
-    assert.deepEqual(s.log, ['stato']);
+    assert.ok(!s.log.includes('prepara') && !s.log.includes('carica'));
     intoccata(s);
   }
   // Un indicatore non conta.
@@ -499,4 +499,61 @@ test('causa non riconosciuta a campagna aperta: ambiente, si riprende', async ()
   const saltata = scena();
   const s = await saltata.via({ grindSession: async () => ({ rows: [], stopped_reason: null }) });
   assert.deepEqual([s.classe, s.error.split(':')[0]], ['ambiente', 'not_measured']);
+});
+
+// ── Giro di correzioni 2 ─────────────────────────────────────────────────────────────────────────
+
+test('dal vivo finto: titolo diverso dal nome del progetto ma codice della versione → si misura quella', async () => {
+  const s = scena({ studi: [{ id: 'ent1', name: 'Nome vecchio' }] });
+  const r = await s.vera();
+  assert.equal(r.ok, true, r.error);
+  assert.ok(!s.log.includes('carica'));
+});
+
+test('titolo diverso e codice non controllabile: ambiente, col rimedio', async () => {
+  const s = scena({ studi: [{ id: 'ent1', name: 'Altra' }], versione: { ok: null, motivo: 'la piattaforma non ha dato il codice: HTTP 503' } });
+  const r = await s.via();
+  assert.equal(r.classe, 'ambiente');
+  assert.match(r.error, /^version_unverified: .*«Altra».*toglila.*HTTP 503/);
+  intoccata(s);
+});
+
+test('grafico vuoto e guasto di passaggio: ambiente, senza consigliare di creare uno script', async () => {
+  for (const [esito, codice] of [[{ motivo: 'nessuna risposta in tempo' }, 'tradingview_unreachable'], [{ motivo: 'HTTP 503', guasto: 'platform_unreachable' }, 'platform_unreachable']]) {
+    const s = scena({ studi: [] });
+    const r = await s.via({ caricaVersione: async () => ({ ok: false, ...esito }) });
+    assert.deepEqual([r.classe, r.error.split(':')[0]], ['ambiente', codice]);
+    assert.doesNotMatch(r.error, /crea uno script/);
+    assert.ok(r.error.includes(esito.motivo));
+    intoccata(s);
+  }
+});
+
+test('pagina ricaricata prima della misura: ambiente, non un input da correggere', async () => {
+  const s = scena({ defval: null });
+  const r = await s.via({ guastoPagina: async () => ({ kind: 'tradingview_unreachable', detail: 'x' }) });
+  assert.deepEqual([r.classe, r.error.split(':')[0]], ['ambiente', 'tradingview_unreachable']);
+  assert.match((await scena({ defval: null }).via({ guastoPagina: async () => null })).error, /^strategy_default_unreadable/);
+  // Un rifiuto che non dipende dalla pagina resta il suo.
+  const altra = scena({ campagna: { kind: 'research' } });
+  assert.match((await altra.via({ guastoPagina: async () => ({ kind: 'tradingview_unreachable', detail: 'x' }) })).error, /^not_a_measure/);
+});
+
+test('account in uso altrove: si ferma prima di aggiungere o preparare qualcosa, e a meta\' da\' il motivo vero', async () => {
+  const guasto = { kind: 'session_disconnected', detail: 'L\'account TradingView è in uso su un altro dispositivo' };
+  const s = scena({ studi: [], carica: true });
+  const r = await s.via({ guastoPagina: async () => guasto });
+  assert.equal(r.classe, 'ambiente');
+  assert.match(r.error, /^session_disconnected: .*altro dispositivo.*riprendi la campagna/);
+  assert.ok(!s.log.includes('carica') && !s.log.includes('prepara'));
+  intoccata(s);
+
+  // Presa mentre la versione si carica: niente consiglio di creare uno script.
+  const m = scena({ versione: { ok: false } });
+  const { caricaVersione } = m.deps;
+  let preso = false;
+  const q = await m.via({ guastoPagina: async () => (preso ? guasto : null), caricaVersione: async (a) => { preso = true; return caricaVersione(a); } });
+  assert.deepEqual([q.classe, q.error.split(':')[0]], ['ambiente', 'session_disconnected']);
+  assert.doesNotMatch(q.error, /script nuovo/);
+  intoccata(m);
 });
