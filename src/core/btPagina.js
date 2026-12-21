@@ -32,9 +32,9 @@ export async function guastoPagina({ evaluate = realEvaluate } = {}) {
   }
 }
 
-/** Il fermo col motivo vero. Una pagina caduta non sostituisce un guasto di ambiente, che e' piu' preciso. */
+/** Il fermo col motivo vero. Una pagina caduta non sostituisce un guasto di ambiente, che e' piu' preciso, salvo il carico della versione. */
 export async function causaVera(fermo, leggi = guastoPagina) {
   if (/^platform_/.test(fermo.kind)) return fermo;
   const g = await leggi().catch(() => null);
-  return g && (g.kind === SESSIONE.kind || classeErrore(fermo.kind) !== 'ambiente') ? { ...fermo, ...g } : fermo;
+  return g && (g.kind === SESSIONE.kind || classeErrore(fermo.kind) !== 'ambiente' || fermo.kind === 'version_not_loaded') ? { ...fermo, ...g } : fermo;
 }

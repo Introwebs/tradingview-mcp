@@ -44,6 +44,7 @@ import { resolveStrategyEntity } from './btCost.js';
 import { toFinalizePayload, fingerprint } from './btMetrics.js';
 import { misuraProva, fpNotoO, stessoSymbol, stessoMercato } from './btProva.js';
 import { guastoPagina as realGuastoPagina } from './btPagina.js';
+import { codiceGuasto } from './btErrori.js';
 import { risolviMappa, verificaMappa, daApplicare, configLetta, chiaveMappa } from './btMappa.js';
 import { creaRegistro } from './btRegistro.js';
 import { verificaVersione as realVerificaVersione, avvisoNonVerificata, fermoCampagna } from './btVersione.js';
@@ -653,12 +654,15 @@ export async function eseguiFase(opts, deps = {}) {
         }
       } catch (err) {
         riga = null;
-        stop = { kind: 'runtime_error', detail: `eccezione durante la prova: ${err.message}` };
+        const caduta = codiceGuasto(err) === 'tradingview_unreachable';
+        stop = caduta
+          ? { kind: 'tradingview_unreachable', detail: `TradingView non risponde: richiama bt_phase con phase_id ${esito.phase_id}, riparte dalle prove mancanti.` }
+          : { kind: 'runtime_error', detail: `eccezione durante la prova: ${err.message}` };
       }
       // A pagina guasta i numeri possono essere quelli di prima: non si registrano. Un fermo che c'e' gia'
-      // cambia motivo solo se l'account e' in uso altrove.
+      // cambia motivo se l'account e' in uso altrove, o se era un errore senza una causa.
       const guasto = await guastoPagina().catch(() => null);
-      if (guasto && (riga || guasto.kind === 'session_disconnected')) {
+      if (guasto && (riga || stop?.kind === 'runtime_error' || guasto.kind === 'session_disconnected')) {
         riga = null;
         properties = undefined;
         stop = { kind: guasto.kind, detail: `${guasto.detail}: richiama bt_phase con phase_id ${esito.phase_id}, riparte dalle prove mancanti.` };

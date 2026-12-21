@@ -519,11 +519,12 @@ test('titolo diverso e codice non controllabile: ambiente, col rimedio', async (
 });
 
 test('grafico vuoto e guasto di passaggio: ambiente, senza consigliare di creare uno script', async () => {
-  for (const [esito, codice] of [[{ motivo: 'nessuna risposta in tempo' }, 'tradingview_unreachable'], [{ motivo: 'HTTP 503', guasto: 'platform_unreachable' }, 'platform_unreachable']]) {
+  for (const [esito, codice] of [[{ motivo: 'nessuna risposta in tempo' }, 'version_not_loaded'], [{ motivo: 'HTTP 503', guasto: 'platform_unreachable' }, 'platform_unreachable']]) {
     const s = scena({ studi: [] });
     const r = await s.via({ caricaVersione: async () => ({ ok: false, ...esito }) });
     assert.deepEqual([r.classe, r.error.split(':')[0]], ['ambiente', codice]);
-    assert.doesNotMatch(r.error, /crea uno script/);
+    assert.match(r.error, /Se si ripete: .*crea uno script nuovo/);
+    assert.doesNotMatch(r.error, /Cosa fare|Non riesco a parlare|togli dal grafico/);
     assert.ok(r.error.includes(esito.motivo));
     intoccata(s);
   }
@@ -559,13 +560,14 @@ test('account in uso altrove: si ferma prima di aggiungere o preparare qualcosa,
 });
 
 test('altra versione sul grafico e guasto di passaggio nel caricare la giusta: ambiente, si riprende', async () => {
-  for (const [esito, codice] of [[{ motivo: 'nessuna risposta in tempo' }, 'tradingview_unreachable'], [{ motivo: 'HTTP 503', guasto: 'platform_unreachable' }, 'platform_unreachable']]) {
+  for (const [esito, codice] of [[{ motivo: 'nessuna risposta in tempo' }, 'version_not_loaded'], [{ motivo: 'HTTP 503', guasto: 'platform_unreachable' }, 'platform_unreachable']]) {
     const s = scena({ versione: { ok: false } });
     const r = await s.via({ caricaVersione: async () => ({ ok: false, ...esito }) });
     assert.deepEqual([r.classe, r.error.split(':')[0]], ['ambiente', codice]);
     assert.ok(r.error.includes(esito.motivo));
     assert.match(r.error, /riprendi la campagna/);
-    assert.doesNotMatch(r.error, /script nuovo/);
+    assert.match(r.error, /Se si ripete: /);
+    assert.doesNotMatch(r.error, /Non riesco a parlare/);
     assert.deepEqual(scritti(s.log), []);
     intoccata(s);
   }
@@ -590,4 +592,43 @@ test('dal vivo finto: account preso altrove subito prima di salvare → niente b
   });
   assert.deepEqual([r.classe, r.error.split(':')[0], s.p.finalized.length], ['ambiente', 'session_disconnected', 0]);
   intoccata(s);
+});
+
+test('codice della versione non visibile: configurazione, col motivo vero', async () => {
+  const s = scena({ studi: [] });
+  const r = await s.via({ caricaVersione: async () => ({ ok: false, definitivo: 'version_code_unavailable', motivo: 'questo utente non può vedere il codice', rimedio: 'Cosa fare: chiedi' }) });
+  assert.equal(r.classe, 'configurazione');
+  assert.match(r.error, /^version_code_unavailable: .*non può vedere/);
+});
+
+test('Proprieta\' del codice messe da una chiamata fermata prima: la ripresa lo dice ancora, finche\' non cambiano', async () => {
+  const banco = async () => {
+    const s = scena({ studi: [], carica: true });
+    const segni = new Map();
+    s.deps.segnoProprieta = { leggi: async (id) => segni.get(id), metti: async (id, x) => { segni.set(id, x); }, togli: async (id) => { segni.delete(id); } };
+    const ferma = await s.via({ ensureVisibleFor: async () => ({ found: true, visible: false }) });
+    assert.equal(ferma.ok, false);
+    return { s, segni };
+  };
+  const { s, segni } = await banco();
+  const r = await s.via();
+  assert.deepEqual([r.ok, r.metrics.proprieta_default, segni.size], [true, true, 0]);
+
+  const cambiate = await banco();
+  cambiate.s.tv.stato.inputs.in_3 = 5000;
+  const q = await cambiate.s.via();
+  assert.deepEqual([q.ok, 'proprieta_default' in q.metrics], [true, false]);
+});
+
+test('strategia nascosta: accesa per misurare e rimessa com\'era, anche se ci si ferma', async () => {
+  for (const [extra, ok] of [[{}, true], [{ leggiDefault: async () => null }, false]]) {
+    const s = scena();
+    const visti = [];
+    const r = await s.via({ ...extra, ensureVisibleFor: async () => ({ found: true, wasHidden: true, visible: true }), setStrategyVisibility: async (id, v) => { visti.push([id, v]); return true; } });
+    assert.deepEqual([r.ok, visti], [ok, [['ent1', false]]]);
+  }
+  const s = scena();
+  const visti = [];
+  await s.via({ setStrategyVisibility: async (id, v) => { visti.push([id, v]); } });
+  assert.deepEqual(visti, []);
 });

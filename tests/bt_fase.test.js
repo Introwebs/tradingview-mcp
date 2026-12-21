@@ -474,6 +474,19 @@ test('prova misurata ma pagina guasta: i numeri non si registrano e la fase si f
   }
 });
 
+test('pagina ricaricata durante una prova: TradingView, non un errore imprevisto', async () => {
+  const con = async (messaggio, guasto) => {
+    const b = banco({ metricsSeq: [M()] });
+    b.deps.setInputs = async () => { throw new Error(messaggio); };
+    b.deps.guastoPagina = async () => guasto;
+    return (await eseguiFase({ campaign_id: 3, type: 'management', trials: tre, entity_id: 'ent1' }, b.deps)).stopped_reason.kind;
+  };
+  assert.equal(await con("JS evaluation error: TypeError: Cannot read properties of undefined (reading '_activeChartWidgetWV')", null), 'tradingview_unreachable');
+  assert.equal(await con('WebSocket connection closed', null), 'tradingview_unreachable');
+  assert.equal(await con('boh', { kind: 'tradingview_unreachable', detail: 'x' }), 'tradingview_unreachable');
+  assert.equal(await con('boh', null), 'runtime_error');
+});
+
 test('uscite del nucleo: un anomalia ferma con il suo kind', async () => {
   const b = banco({ metricsSeq: [M()] });
   b.deps.readInputValues = async () => ({ in_0: 1, in_40: 10000 });   // il set non si vede mai

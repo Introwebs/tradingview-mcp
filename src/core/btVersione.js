@@ -13,6 +13,7 @@ import { setInputs as realSetInputs } from './indicators.js';
 import { readInputsInfo, readInputValues, readStrategyLoading, readStudyStatus, readbackMatches } from './btChart.js';
 import { classifyInputs } from './btInputs.js';
 import { resolveInputKeys } from './btCost.js';
+import { codiceGuasto } from './btErrori.js';
 import { readDeepState as realReadDeepState, studioCorrotto, SEGNO_REPORT } from './btDeep.js';
 
 const CHART_API = 'window.TradingViewApi._activeChartWidgetWV.value()';
@@ -234,17 +235,17 @@ async function riportaAiDefault(entityId, { evaluate, setInputs, attesa }) {
 
 // ── Verifica ─────────────────────────────────────────────────────────────────────────────────────
 
-/** Il codice della versione sulla piattaforma: `{ code, version_number, motivo }`, mai un'eccezione. */
+/** Il codice della versione sulla piattaforma: `{ code, version_number, motivo, passeggero }`, mai un'eccezione. */
 async function codiceAtteso(versionId, api) {
   if (typeof api?.versionCode !== 'function') return { code: null, version_number: null, motivo: 'la piattaforma non dà il codice' };
   try {
     const r = await api.versionCode(versionId);
     const code = normalizzaCodice(r?.code) || null;
-    return { code, version_number: r?.version_number ?? null, motivo: code ? null : (r?.motivo || 'il codice sulla piattaforma è vuoto') };
+    return { code, version_number: r?.version_number ?? null, passeggero: !!r?.passeggero, motivo: code ? null : (r?.motivo || 'il codice sulla piattaforma è vuoto') };
   } catch (e) {
     // Del rifiuto basta lo stato: il messaggio porta con se' il corpo intero della risposta.
     const http = /HTTP \d+/.exec(e.message)?.[0];
-    return { code: null, version_number: null, motivo: `la piattaforma non ha dato il codice: ${http ?? String(e.message).slice(0, 160)}` };
+    return { code: null, version_number: null, passeggero: codiceGuasto(e) !== 'platform_rejected', motivo: `la piattaforma non ha dato il codice: ${http ?? String(e.message).slice(0, 160)}` };
   }
 }
 
@@ -291,14 +292,8 @@ export async function controllaVersione({ entity_id = null, version_id }, deps =
 
 // ── Caricamento ──────────────────────────────────────────────────────────────────────────────────
 
-const ELENCO_NON_LETTO = 'l\'elenco degli script salvati su TradingView non si legge';
-
-/** La versione salvata col codice dato, dalla piu' nuova: `{ versione }` o `{ motivo, assente? }` (vedi `cercaScript`). */
-async function cercaVersione(scriptId, code, evaluate) {
-  const salvati = await scriptSalvati(evaluate);
-  if (!salvati) return { motivo: ELENCO_NON_LETTO };
-  const ultima = salvati.find((s) => s.id === scriptId)?.ultima;
-  if (!ultima) return { assente: true, motivo: 'lo script non è fra quelli salvati in questo account TradingView' };
+/** La versione salvata col codice dato, dalla piu' nuova: `{ versione }` o `{ motivo, illeggibili }`. */
+async function cercaVersione({ id: scriptId, ultima }, code, evaluate) {
   const fondo = Math.max(1, ultima - MAX_VERSIONI + 1);
   let illeggibili = 0;
   for (let n = ultima; n >= fondo; n--) {
@@ -309,26 +304,27 @@ async function cercaVersione(scriptId, code, evaluate) {
   }
   return {
     illeggibili,
-    ...(!illeggibili && { assente: true }),
-    motivo: `nessuna delle ultime ${ultima - fondo + 1} versioni salvate su TradingView ha quel codice`
-      + (illeggibili ? ` (${illeggibili} non si sono potute leggere)` : ''),
+    motivo: `nessuna delle ultime ${ultima - fondo + 1} versioni salvate su TradingView ha quel codice`,
   };
 }
 
 /**
  * Lo script salvato che ha il codice dato: `{ script_id, versione }` o `{ motivo, assente? }`. `assente`: si
- * e' letto tutto e non c'e'; senza, un'altra volta si puo' trovare. Di quelli col nome della
- * strategia si guardano tutte le versioni, degli altri solo l'ultima: il nome dello script e' libero.
+ * e' letto tutto e non c'e'; senza, un'altra volta si puo' trovare. Si parte da `scriptId`, quello sul
+ * grafico; di lui e di quelli col nome della strategia si guardano tutte le versioni, degli altri solo
+ * l'ultima: il nome dello script e' libero.
  */
-async function cercaScript(nome, code, evaluate) {
+async function cercaScript(nome, scriptId, code, evaluate) {
   const salvati = await scriptSalvati(evaluate);
-  if (!salvati) return { motivo: ELENCO_NON_LETTO };
+  if (!salvati) return { motivo: 'l\'elenco degli script salvati su TradingView non si legge' };
   const atteso = String(nome ?? '').trim().toLowerCase();
-  const suo = (s) => s.nomi.some((n) => n.trim().toLowerCase() === atteso);
+  const suo = (s) => s.id === scriptId || s.nomi.some((n) => n.trim().toLowerCase() === atteso);
   let illeggibili = 0;
-  for (const s of salvati.filter(suo)) {
-    const { versione, illeggibili: n = 1 } = await cercaVersione(s.id, code, evaluate);
+  let motivo = 'nessuno degli script salvati in questo account TradingView ha quel codice';
+  for (const s of salvati.filter(suo).sort((a, b) => (b.id === scriptId) - (a.id === scriptId))) {
+    const { versione, illeggibili: n, motivo: perche } = await cercaVersione(s, code, evaluate);
     illeggibili += n;
+    if (s.id === scriptId) motivo = `${perche}, e nemmeno gli altri script salvati`;
     if (versione) return { script_id: s.id, versione };
   }
   for (const s of salvati.filter((x) => !suo(x))) {
@@ -337,8 +333,7 @@ async function cercaScript(nome, code, evaluate) {
     if (r.motivo) illeggibili += 1;
     else if (normalizzaCodice(r.source) === code) return { script_id: s.id, versione };
   }
-  const motivo = 'nessuno degli script salvati in questo account TradingView ha quel codice';
-  return illeggibili ? { motivo: `${motivo} (${illeggibili} non si sono potuti leggere)` } : { motivo, assente: true };
+  return illeggibili ? { motivo: `${motivo} (${illeggibili} codici non si sono potuti leggere)` } : { motivo, assente: true };
 }
 
 /**
@@ -360,7 +355,7 @@ async function cercaScript(nome, code, evaluate) {
  *
  * @returns {Promise<{ok: true, entity_id, script_id, tv_version, version_number, proprieta_default?, input_diversi?} | {ok: false, motivo, assente?, definitivo?, rimedio?, guasto?}>}
  *   `assente`: il codice cercato non e' fra i salvati. `definitivo`: il codice di una causa che riprovando non
- *   cambia, col suo `rimedio`. Senza nessuno dei due e' un guasto di passaggio; `guasto` e' il suo codice, se la colpa e' della piattaforma.
+ *   cambia. `rimedio`: cosa fare, quando non e' quello generale. Senza nessuno dei due e' un guasto di passaggio; `guasto` e' il suo codice, se la colpa e' della piattaforma.
  */
 export async function caricaVersione({ script_id = null, nome = null, version_id, entity_id = null, mantieni_proprieta = false, riferimento = null }, deps = {}) {
   const {
@@ -368,14 +363,16 @@ export async function caricaVersione({ script_id = null, nome = null, version_id
     timeoutMs = 45000, readDeepState = () => realReadDeepState({ evaluate }),
   } = deps;
   const no = (motivo) => ({ ok: false, motivo });
+  const mettila = (n) => `metti tu la versione ${n} dello script al posto della strategia sul grafico, controlla le Proprietà (capitale, commissioni, size) e rilancia`;
   const attesa = { evaluate, sleep, now, timeoutMs };
 
   const atteso = await codiceAtteso(version_id, api);
-  if (!atteso.code) return { ...no(atteso.motivo), guasto: 'platform_unreachable' };
-  const cercata = entity_id ? await cercaVersione(script_id, atteso.code, evaluate) : await cercaScript(nome, atteso.code, evaluate);
-  const { versione } = cercata;
-  if (!versione) return { ...no(cercata.motivo), ...(cercata.assente && { assente: true }) };
-  script_id ??= cercata.script_id;
+  if (!atteso.code) {
+    return { ...no(atteso.motivo), ...(atteso.passeggero ? { guasto: 'platform_unreachable' } : {
+      definitivo: 'version_code_unavailable',
+      rimedio: 'Cosa fare: apri la versione su Pine Algos e controlla che abbia un codice e che questo utente lo possa vedere',
+    }) };
+  }
 
   // L'elenco di prima serve a riconoscere cio' che si e' aggiunto anche quando TradingView non ne
   // restituisce l'id: senza, un doppione potrebbe restare sul grafico.
@@ -383,6 +380,11 @@ export async function caricaVersione({ script_id = null, nome = null, version_id
   if (!prima) return no('non riesco a leggere gli studi sul grafico');
   const idPrima = new Set(prima.map((s) => s.id));
   if (entity_id && !idPrima.has(entity_id)) return no('la strategia da sostituire non è più sul grafico');
+
+  const cercata = await cercaScript(nome ?? prima.find((s) => s.id === entity_id)?.name, script_id, atteso.code, evaluate);
+  const { versione } = cercata;
+  if (!versione) return { ...no(cercata.motivo), ...(cercata.assente && { assente: true }) };
+  script_id = cercata.script_id;
 
   let nuovo = null;
   let toltaLaVecchia = false; // chiesto di toglierla: da qui puo' sparire in qualunque momento
@@ -436,7 +438,7 @@ export async function caricaVersione({ script_id = null, nome = null, version_id
       if (!proprietaDefault) {
         proprieta = letta.proprieta;
         const nonLette = Object.values(proprieta).filter((p) => p.value === null).map((p) => p.name);
-        if (nonLette.length) return no(`non riesco a leggere queste Proprietà della strategia sul grafico: ${nonLette.join(', ')}`);
+        if (nonLette.length) return { ...no(`non riesco a leggere queste Proprietà della strategia sul grafico: ${nonLette.join(', ')}`), rimedio: mettila(versione) };
       }
     }
 
@@ -455,7 +457,7 @@ export async function caricaVersione({ script_id = null, nome = null, version_id
     if (proprieta) {
       const { resolved, unresolved } = resolveInputKeys(await readInputsInfo(nuovo, { evaluate }), proprieta);
       if (unresolved.length) {
-        return await rifiuta('version_mismatch', `la versione ${versione} non ha queste Proprietà della strategia sul grafico: ${unresolved.map((k) => proprieta[k]?.name ?? k).join(', ')}`, `metti tu la versione ${versione} dello script al posto della strategia sul grafico, controlla le Proprietà (capitale, commissioni, size) e rilancia`);
+        return await rifiuta('version_mismatch', `la versione ${versione} non ha queste Proprietà della strategia sul grafico: ${unresolved.map((k) => proprieta[k]?.name ?? k).join(', ')}`, mettila(versione));
       }
       const applicate = async () => readbackMatches(resolved, await readInputValues(nuovo, { evaluate }));
       if (!await applicate()) {
@@ -503,6 +505,9 @@ export const rimedioVersione = (numero) => `Cosa fare: apri la ${numero} nella p
 
 export const avvisoNonVerificata = (numero, motivo) => `Non ho potuto verificare che sul grafico ci sia la ${numero} (${motivo || 'codice non leggibile'}): proseguo`;
 
+/** Un guasto che sembra di passaggio puo' non passare mai: il rimedio a mano si dice comunque. */
+export const seSiRipete = (rimedio) => `Se si ripete: ${rimedio.replace(/^Cosa fare: /, '')}`;
+
 /**
  * Il fermo di una campagna di ricerca: la versione giusta non si carica da soli, perche' partirebbe con
  * altre Proprieta' e altri input. Lo stesso testo per bt_phase e bt_grind.
@@ -520,7 +525,7 @@ export const fermoCampagna = (numero, esito, poi) => `La campagna è della ${num
  * @param {number|null} [o.riferimento]  la richiesta di backtest letta prima, per il report da provare
  * @param {string} [o.fermo]    solo verifica: con un altro codice non si carica niente e questo e' l'errore
  * @returns {Promise<{entity_id: string, avviso?: string, caricata?: object, errore?: string, guasto?: string}>}
- *   `guasto`: il codice, se la giusta non si e' messa per un guasto di passaggio; senza, `errore` e' una versione sbagliata.
+ *   `guasto`: il codice di `errore`, quando non e' una versione sbagliata (`version_mismatch`).
  *   `entity_id` e' quello da usare da qui in poi: cambia quando si carica una versione.
  */
 export async function portaVersione({ entity_id, versione, soggetto, mantieni_proprieta = false, fermo = null, riferimento = null }, deps = {}) {
@@ -538,10 +543,10 @@ export async function portaVersione({ entity_id, versione, soggetto, mantieni_pr
   await nota(`${diversa}: cerco la ${numero} fra le versioni salvate su TradingView`);
   const c = await carica({ script_id: v.script_id, version_id: versione.id, entity_id, mantieni_proprieta, riferimento }, { api });
   if (!c.ok && !c.assente && !c.definitivo) {
-    return { entity_id, guasto: c.guasto ?? 'tradingview_unreachable', errore: `${diversa}. Non sono riuscito a mettere la ${numero}: ${c.motivo}` };
+    return { entity_id, guasto: c.guasto ?? 'version_not_loaded', errore: `${diversa}. Non sono riuscito a mettere la ${numero}: ${c.motivo}. ${seSiRipete(c.rimedio ?? rimedioVersione(numero))}` };
   }
   if (!c.ok) {
-    return { entity_id, errore: `${diversa}. Non sono riuscito a mettere la ${numero}: ${c.motivo}. ${c.assente ? `${rimedioVersione(numero)}; poi rilancia` : c.rimedio}.` };
+    return { entity_id, ...(c.definitivo === 'version_code_unavailable' && { guasto: c.definitivo }), errore: `${diversa}. Non sono riuscito a mettere la ${numero}: ${c.motivo}. ${c.assente ? `${rimedioVersione(numero)}; poi rilancia` : c.rimedio}.` };
   }
   await nota(`Sul grafico adesso c'è la ${numero} (versione ${c.tv_version} su TradingView) al posto della versione ${v.tv_version}`
     + (c.proprieta_default ? '. Quella di prima era in errore: le Proprietà (capitale, commissioni, size) sono quelle scritte nel codice, controllale' : '')

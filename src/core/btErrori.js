@@ -13,6 +13,7 @@ const AMBIENTE = new Set([
   'timeframe_not_applied', 'report_not_synced', 'stale_metrics', 'deep_backtest_error',
   'tradingview_unreachable', // caduta anche a meta' misura: la run torna in coda con questo motivo
   'session_disconnected', // l'account e' in uso su un altro dispositivo
+  'version_not_loaded', // la pagina risponde ma la versione giusta non si carica; mai motivo di una run
   'panel_unreadable', 'baseline_unavailable', // il Tester non mostra numeri leggibili, a pagina viva
 ]);
 
@@ -20,7 +21,7 @@ const AMBIENTE = new Set([
 // arriva come `failed`. Una run ci torna in coda solo per mano nostra, dopo averne riletto lo stato.
 const PIATTAFORMA_GIU = 'platform_unreachable';
 
-const CONFIGURAZIONE = /^(unknown_input|version_mismatch|inputs_not_applied|readback_mismatch|study_runtime_error|commission_\w+|strategy_\w+)$/;
+const CONFIGURAZIONE = /^(unknown_input|version_mismatch|version_code_unavailable|inputs_not_applied|readback_mismatch|study_runtime_error|commission_\w+|strategy_\w+)$/;
 
 /** @returns {'ambiente'|'configurazione'|'esito'} */
 export function classeErrore(kind) {

@@ -313,9 +313,9 @@ export async function sincronizzaDopoVersione({ sincronizza, aggiornaReport, ric
 //    calcolati lei, con la versione che c'e' sul grafico adesso.
 export const SEGNO_REPORT = '__paReportDaProvare';
 
-/** Il segno nella pagina. `leggi`: undefined = nessun segno, altrimenti il riferimento (numero o null). */
-export function segnoNellaPagina({ evaluate = realEvaluate } = {}) {
-  const mappa = `(window.${SEGNO_REPORT} || {})`;
+/** Un segno nella pagina, per entity_id. `leggi`: undefined = nessun segno, altrimenti il valore messo (o null). */
+export function segnoNellaPagina({ evaluate = realEvaluate, nome = SEGNO_REPORT } = {}) {
+  const mappa = `(window.${nome} || {})`;
   return {
     async leggi(entityId) {
       try {
@@ -324,7 +324,7 @@ export function segnoNellaPagina({ evaluate = realEvaluate } = {}) {
       } catch { return undefined; }
     },
     async metti(entityId, riferimento) {
-      try { await evaluate(`(function() { var m = window.${SEGNO_REPORT} = ${mappa}; m[${safeString(entityId)}] = ${JSON.stringify(riferimento ?? null)}; })()`); } catch { /* resta quello di prima */ }
+      try { await evaluate(`(function() { var m = window.${nome} = ${mappa}; m[${safeString(entityId)}] = ${JSON.stringify(riferimento ?? null)}; })()`); } catch { /* resta quello di prima */ }
     },
     async togli(entityId) {
       try { await evaluate(`(function() { delete ${mappa}[${safeString(entityId)}]; })()`); } catch { /* si pretendera' una richiesta in piu' */ }
@@ -335,7 +335,7 @@ export function segnoNellaPagina({ evaluate = realEvaluate } = {}) {
 const SEGNO_SPENTO = { leggi: async () => undefined, metti: async () => {}, togli: async () => {} };
 
 /** Il segno di default: quello vero solo col modello del tester vero, cosi' i test non toccano mai TradingView. */
-export const segnoPerDefault = (leggi) => (leggi === readDeepState ? segnoNellaPagina() : SEGNO_SPENTO);
+export const segnoPerDefault = (leggi, nome) => (leggi === readDeepState ? segnoNellaPagina({ nome }) : SEGNO_SPENTO);
 
 /**
  * Il riferimento da superare per una versione caricata da una chiamata PRECEDENTE e mai provata;

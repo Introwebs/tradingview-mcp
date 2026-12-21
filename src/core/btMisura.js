@@ -26,6 +26,7 @@ import {
 import {
   readInputsInfo as realReadInputsInfo, readInputValues as realReadInputValues, readReportFor as realReadReportFor,
   readStudyStatus as realReadStudyStatus, ensureVisibleFor as realEnsureVisibleFor,
+  setStrategyVisibility as realSetStrategyVisibility,
 } from './btChart.js';
 import { applicaContestoRun, leggiMetricheEffettive, rileggiFinoACambio, fpNotoO } from './btProva.js';
 import { classifyInputs, buildInputsPayload } from './btInputs.js';
@@ -33,7 +34,7 @@ import { resolveStrategyEntity } from './btCost.js';
 import { stessoValore } from './btApply.js';
 import { classeErrore, codiceGuasto } from './btErrori.js';
 import {
-  portaVersione, rimedioVersione, elencoStudi as realElencoStudi, leggiDefault as realLeggiDefault,
+  portaVersione, rimedioVersione, seSiRipete, elencoStudi as realElencoStudi, leggiDefault as realLeggiDefault,
   verificaVersione as realVerificaVersione, caricaVersione as realCaricaVersione,
 } from './btVersione.js';
 import { grindSession as realGrindSession } from './backtest.js';
@@ -143,17 +144,20 @@ async function esitoGiaScritto(stato, api, { guasto = null, avvisi } = {}) {
  * @returns {Promise<{ok: true, backtest_id: number, metrics: object} | {ok: false, classe: 'ambiente'|'configurazione'|'esito', error: string}>}
  */
 export async function misuraCampagna(opts, deps = {}) {
+  const fine = { nascosta: null }; // la strategia accesa per misurare: si rimette nascosta comunque vada
   try {
-    return await esegui(opts, deps);
+    return await esegui(opts, deps, fine);
   } catch (e) {
     const { kind, message } = daEccezione(e);
     if (ESITI.has(kind)) return rispostaFermo(new Fermo(kind, message));
     const vera = await causaVera({ kind, detail: message }, deps.guastoPagina);
     return rispostaFermo(new Fermo(vera.kind, vera.detail));
+  } finally {
+    if (fine.nascosta) await (deps.setStrategyVisibility ?? realSetStrategyVisibility)(fine.nascosta, false).catch(() => {});
   }
 }
 
-async function esegui({ campaign_id, command_id = null }, deps) {
+async function esegui({ campaign_id, command_id = null }, deps, fine) {
   const {
     api,
     getChartState = realGetState, setSymbol = realSetSymbol, setTimeframe = realSetTimeframe,
@@ -164,6 +168,7 @@ async function esegui({ campaign_id, command_id = null }, deps) {
     setInputs = realSetInputs, readPanelMetrics = realReadPanelMetrics, readReportFor = realReadReportFor,
     attendiReportAggiornato = realAttendiReport, aggiornaReportSeObsoleto = realAggiornaReport,
     readDeepState = realReadDeepState, reportObsoleto = realReportObsoleto, segnoReport = segnoPerDefault(readDeepState),
+    segnoProprieta = segnoPerDefault(readDeepState, '__paProprietaDelCodice'),
     verificaVersione = realVerificaVersione, caricaVersione = realCaricaVersione, elencoStudi = realElencoStudi, grindSession = realGrindSession,
     guastoPagina = realGuastoPagina,
     sleep = realSleep, now = () => performance.now(),
@@ -227,10 +232,11 @@ async function esegui({ campaign_id, command_id = null }, deps) {
     // Prima del pannello: senza una strategia il tester puo' non aprirsi.
     await nota(`Sul grafico la strategia non c'è: aggiungo la versione ${versione.version_number}`);
     const riferimento = await richiestaCorrente();
+    const aMano = rimedioVersione(versione.version_number).split(', poi togli')[0];
     const c = await caricaVersione({ nome: name, version_id: versione.id, riferimento }, { api });
     if (c.definitivo) throw new Fermo(c.definitivo, `La strategia non è sul grafico e aggiungerla non è riuscito: ${c.motivo}. ${c.rimedio}`);
-    if (!c.ok && !c.assente) throw new Fermo(c.guasto ?? 'tradingview_unreachable', `La strategia non è sul grafico e aggiungerla non è riuscito: ${c.motivo}`);
-    if (!c.ok) throw new Fermo('strategy_not_on_chart', `La strategia non è sul grafico e non sono riuscito ad aggiungerla: ${c.motivo}. ${rimedioVersione(versione.version_number).split(', poi togli')[0]}`);
+    if (!c.ok && !c.assente) throw new Fermo(c.guasto ?? 'version_not_loaded', `La strategia non è sul grafico e aggiungerla non è riuscito: ${c.motivo}. ${seSiRipete(aMano)}`);
+    if (!c.ok) throw new Fermo('strategy_not_on_chart', `La strategia non è sul grafico e non sono riuscito ad aggiungerla: ${c.motivo}. ${aMano}`);
     // Senza riferimento non c'e' niente da superare, e su un grafico vuoto non c'erano numeri di prima.
     if (riferimento === null) await segnoReport.togli(c.entity_id);
     v = { entity_id: c.entity_id, caricata: c };
@@ -251,6 +257,13 @@ async function esegui({ campaign_id, command_id = null }, deps) {
     if (inErrore && !v.caricata) throw new Fermo(inErrore.kind, inErrore.detail);
   }
   const { entity_id } = v;
+  const leggiProprieta = async (elencoInput) => {
+    const { properties } = buildInputsPayload(elencoInput, await readInputValues(entity_id));
+    return Object.fromEntries(Object.entries(properties).filter(([, x]) => x !== null && x !== undefined));
+  };
+  // Se ci si ferma prima della fine, la ripresa trova la versione gia' caricata: deve poter dire lo stesso
+  // che le Proprieta' sono quelle del codice. Il segno porta i valori: cambiati a mano, non vale piu'.
+  if (v.caricata?.proprieta_default) await segnoProprieta.metti(entity_id, JSON.stringify(await leggiProprieta(await readInputsInfo(entity_id))));
   if (v.caricata) {
     const altre = (await strategie()).filter((s) => s.id !== entity_id);
     if (altre.length) throw troppe(altre);
@@ -259,6 +272,7 @@ async function esegui({ campaign_id, command_id = null }, deps) {
   }
   // Una strategia nascosta non ha report.
   const vis = await ensureVisibleFor(entity_id);
+  if (vis.wasHidden) fine.nascosta = entity_id;
   if (!vis.found || !vis.visible) throw new Fermo('strategy_hidden', 'La strategia sul grafico è nascosta e non riesco ad accenderla: accendila con l\'icona dell\'occhio');
 
   // ── La prova che il report e' di dopo il cambio ──
@@ -351,8 +365,8 @@ async function esegui({ campaign_id, command_id = null }, deps) {
 
   // ── 5. Le Proprieta' che ci sono, come condizioni della misura ──
   await nota('Leggo le Proprietà della strategia');
-  const { properties } = buildInputsPayload(info, await readInputValues(entity_id));
-  const lette = Object.fromEntries(Object.entries(properties).filter(([, x]) => x !== null && x !== undefined));
+  const lette = await leggiProprieta(info);
+  const proprietaDefault = v.caricata?.proprieta_default || await segnoProprieta.leggi(entity_id) === JSON.stringify(lette);
   if (!Object.keys(lette).length) throw new Fermo('strategy_properties_unreadable', 'Non riesco a leggere le Proprietà della strategia (capitale, commissioni, size). Togli la strategia dal grafico e rimettila');
   const registrate = await api.sendMeasurement(campaign_id, lette);
   if (!registrate.ok && registrate.reason_code !== 'measure_closed') {
@@ -384,7 +398,8 @@ async function esegui({ campaign_id, command_id = null }, deps) {
 
   // ── 7. Fa fede lo stato riletto ──
   const version_warning = v.avviso ?? grind?.version_warning;
-  const avvisi = { ...(version_warning && { version_warning }), ...(v.caricata?.proprieta_default && { proprieta_default: true }) };
+  const avvisi = { ...(version_warning && { version_warning }), ...(proprietaDefault && { proprieta_default: true }) };
   const esito = await esitoGiaScritto(await api.campaignState(campaign_id), api, { guasto, avvisi });
+  if (esito?.ok) await segnoProprieta.togli(entity_id);
   return esito ?? rispostaFermo(guasto ?? new Fermo('not_measured', ''));
 }

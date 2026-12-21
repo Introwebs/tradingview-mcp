@@ -484,7 +484,7 @@ describe('openScript — per id, con l\'identita\' verificata', () => {
   test('stato delle modifiche ignoto: rifiuto, ma lo script gia\' aperto resta un successo', async () => {
     for (const classe of [null, 'x altra']) {
       const p = pagina({ aperto: true, identita: ORB, classe });
-      await assert.rejects(openScript({ name: 'VWAP New York 15m' }, p.deps), /Non so se/);
+      await assert.rejects(openScript({ name: 'VWAP New York 15m' }, p.deps), /Non so se.*oppure apri un tuo script/);
       assert.deepEqual(p.log, []);
       const gia = pagina({ aperto: true, identita: VWAP, classe });
       assert.equal((await openScript({ name: 'VWAP New York 15m' }, gia.deps)).already_open, true);

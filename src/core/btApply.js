@@ -432,6 +432,10 @@ export async function applyBacktest(opts, deps = {}) {
     net_profit_delta_pct: Number.isFinite(np) && Number.isFinite(btNet)
       ? (btNet === 0 ? np : (np - btNet) / Math.abs(btNet)) : null,
   };
+  // Con l'account preso altrove a meta' i numeri possono essere rimasti quelli di prima.
+  const guasto = await guastoPagina().catch(() => null);
+  if (guasto) return fail(guasto.kind, guasto.detail, appliedSoFar());
+
   const code = [
     mismatches.length ? `${mismatches.length} input non confermati` : null,
     piano.properties_skipped.length ? `Proprietà saltate: ${piano.properties_skipped.join(', ')}` : null,

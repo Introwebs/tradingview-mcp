@@ -347,8 +347,14 @@ export async function grindSession(opts, deps = {}) {
   };
 
   // TradingView o la piattaforma sono cadute a meta' run: la run torna in coda e il grind si ferma.
-  const fermaPerGuasto = async (run, kind, detail) => {
+  // Se intanto la run e' diventata `done` non e' un guasto: torna true e vale `rigaFatta`.
+  const fermaPerGuasto = async (run, kind, detail, rigaFatta = { run_id: run.id, label: run.label ?? null, status: 'done' }) => {
     const stato = kind === 'platform_unreachable' ? await statoDopoGuasto(run) : 'running';
+    if (stato === 'done') {
+      executed++;
+      rows.push(rigaFatta);
+      return true;
+    }
     const fine = stato === 'running' ? await rimettiOFallisci(run, kind, detail)
       : { pending: 'coda', failed: 'fallita' }[stato] ?? null;
     if (fine === 'fallita') failed++;
@@ -356,6 +362,7 @@ export async function grindSession(opts, deps = {}) {
       : { run_id: run.id, label: run.label ?? null, status: 'failed', error: `${kind}: ${detail}`.slice(0, 300) });
     stopped_reason = { kind, detail: fine ? detail : `${detail}. ${rimastaInCorso(run)}`, run_id: run.id, label: run.label ?? null };
     await api.progress(command_id, `⛔ run ${run.id}: ${detail} — mi fermo`);
+    return false;
   };
   // Le uscite della misura che un guasto della pagina puo' aver causato, col loro codice.
   const codiceUscita = (prova) => ({
@@ -716,6 +723,13 @@ export async function grindSession(opts, deps = {}) {
         break ciclo;
       }
 
+      const rigaFatta = {
+        run_id: run.id, label: run.label ?? null, status: 'done',
+        symbol: run.symbol, timeframe: run.timeframe, period_label: run.period_label ?? null,
+        net_profit_pct: payload.net_profit_pct, max_dd_pct: payload.max_drawdown_pct,
+        win_rate: payload.win_rate, profit_factor: payload.profit_factor, trades: payload.total_trades,
+        ...(costo && { commission_per_lot: Number(costo.commission_per_lot ?? 0), net_profit: payload.net_profit }),
+      };
       try {
         try {
           await api.stageEquity(run.id, shot.file_path);
@@ -726,19 +740,14 @@ export async function grindSession(opts, deps = {}) {
         }
         executed++;
         consecutiveFinalizeFailures = 0;
-        rows.push({
-          run_id: run.id, label: run.label ?? null, status: 'done',
-          symbol: run.symbol, timeframe: run.timeframe, period_label: run.period_label ?? null,
-          net_profit_pct: payload.net_profit_pct, max_dd_pct: payload.max_drawdown_pct,
-          win_rate: payload.win_rate, profit_factor: payload.profit_factor, trades: payload.total_trades,
-          ...(costo && { commission_per_lot: Number(costo.commission_per_lot ?? 0), net_profit: payload.net_profit }),
-        });
+        rows.push(rigaFatta);
         await api.progress(command_id, `✔ run ${run.id}: ${payload.total_trades} trade, PF ${payload.profit_factor}${avviso ? ` — ${avviso}` : ''}`);
       } catch (err) {
         const kind = codiceGuasto(err);
         if (kind === 'platform_unreachable') {
-          await fermaPerGuasto(run, kind, dettaglioGuasto(kind, err));
-          break ciclo;
+          if (!await fermaPerGuasto(run, kind, dettaglioGuasto(kind, err), rigaFatta)) break ciclo;
+          statoProva.prevFp = fingerprint(results.metrics);
+          continue ciclo;
         }
         // Un 422 isolato non blocca la matrice (garanzia della piattaforma): la run resta
         // failed e si prosegue. Ma se il fallimento si ripete N volte DI FILA è un guasto

@@ -190,7 +190,7 @@ export const FIND_MODIFICHE = `
 function motivoRifiuto(stato, identita) {
   const quale = identita ? ` su "${identita.name}" (${identita.script_id})` : '';
   if (stato !== true) {
-    return `Non so se l'editor ha modifiche non salvate${quale}. In TradingView controlla l'editor, salva o scarta le modifiche e riprova.`;
+    return `Non so se l'editor ha modifiche non salvate${quale}. In TradingView controlla l'editor, salva o scarta le modifiche oppure apri un tuo script, e riprova.`;
   }
   return identita
     ? `L'editor ha modifiche non salvate${quale}. In TradingView salvale o scartale e riprova.`

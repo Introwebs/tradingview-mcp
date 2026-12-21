@@ -199,11 +199,11 @@ export function makeApi({
       catch { return esito({ motivo: 'il link del codice sulla piattaforma non è valido' }); }
       try {
         const res = await inviaConRitento('GET', v.code_url, { intero: true, senzaToken: !stessaOrigine });
-        if (!res.ok) return esito({ motivo: `il codice sulla piattaforma non si apre (HTTP ${res.status})` });
+        if (!res.ok) return esito({ motivo: `il codice sulla piattaforma non si apre (HTTP ${res.status})`, passeggero: res.status >= 500 || res.status === 429 });
         return esito({ code: await res.text() });
       } catch {
         // Motivo fisso: l'errore di rete porta con se' il link firmato, che non va nei messaggi.
-        return esito({ motivo: 'il codice non si è scaricato dalla piattaforma: controlla la connessione' });
+        return esito({ motivo: 'il codice non si è scaricato dalla piattaforma: controlla la connessione', passeggero: true });
       }
     },
     markRunning(runId) {

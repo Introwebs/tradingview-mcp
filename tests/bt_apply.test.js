@@ -683,5 +683,15 @@ test('versione che non si carica per un guasto di passaggio: non e\' una version
   deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
   deps.caricaVersione = async () => ({ ok: false, motivo: 'nessuna risposta in tempo' });
   const r = await applyBacktest({ backtest_id: BT.id }, deps);
-  assert.equal(r.stopped_reason?.kind ?? r.kind ?? r.error?.kind, 'tradingview_unreachable');
+  assert.equal(r.stopped_reason?.kind ?? r.kind ?? r.error?.kind, 'version_not_loaded');
+});
+
+test('replica riuscita ma pagina guasta alla fine: non si dice riuscita', async () => {
+  for (const kind of ['session_disconnected', 'tradingview_unreachable']) {
+    const { deps } = makeDeps();
+    deps.guastoPagina = async () => ({ kind, detail: 'guasto' });
+    const r = await applyBacktest({ backtest_id: 1056 }, deps);
+    assert.equal(r.ok, false);
+    assert.equal(r.stopped_reason?.kind ?? r.kind ?? r.error?.kind, kind);
+  }
 });

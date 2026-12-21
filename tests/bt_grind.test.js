@@ -1874,11 +1874,11 @@ test('preparazione con una nota: arriva ad api.progress', async () => {
 // ── Un guasto di TradingView non consuma la run ────────────────────────────────────────────────
 
 test('classeErrore: ambiente, configurazione o esito; il tetto dei tentativi per codice', () => {
-  for (const k of ['period_not_applied', 'panel_not_open', 'window_hidden', 'symbol_not_applied', 'timeframe_not_applied', 'report_not_synced', 'stale_metrics', 'deep_backtest_error', 'tradingview_unreachable', 'panel_unreadable', 'baseline_unavailable', 'session_disconnected']) {
+  for (const k of ['period_not_applied', 'panel_not_open', 'window_hidden', 'symbol_not_applied', 'timeframe_not_applied', 'report_not_synced', 'stale_metrics', 'deep_backtest_error', 'tradingview_unreachable', 'panel_unreadable', 'baseline_unavailable', 'session_disconnected', 'version_not_loaded']) {
     assert.equal(classeErrore(k), 'ambiente', k);
     assert.equal(tettoTentativi(k), ['report_not_synced', 'deep_backtest_error'].includes(k) ? 1 : 3, k);
   }
-  for (const k of ['unknown_input', 'version_mismatch', 'inputs_not_applied', 'readback_mismatch', 'commission_ids_not_found', 'commission_rate_mismatch', 'strategy_not_on_chart', 'study_runtime_error']) {
+  for (const k of ['unknown_input', 'version_mismatch', 'inputs_not_applied', 'readback_mismatch', 'commission_ids_not_found', 'commission_rate_mismatch', 'strategy_not_on_chart', 'study_runtime_error', 'version_code_unavailable']) {
     assert.equal(classeErrore(k), 'configurazione', k);
   }
   for (const k of ['zero_trades', 'runtime_error', 'control_run_mismatch', undefined]) assert.equal(classeErrore(k), 'esito', String(k));
@@ -2212,6 +2212,7 @@ test('causaVera: la sessione sostituisce ogni motivo, la pagina caduta solo quel
   assert.equal(await con(SESSIONE)('version_mismatch'), 'session_disconnected');
   assert.equal(await con(CADUTA)('report_not_synced'), 'report_not_synced');
   assert.equal(await con(CADUTA)('version_mismatch'), 'tradingview_unreachable');
+  assert.equal(await con(CADUTA)('version_not_loaded'), 'tradingview_unreachable');
   assert.equal(await con(null)('version_mismatch'), 'version_mismatch');
   assert.equal((await causaVera({ kind: 'x', detail: 'd' }, async () => { throw new Error('y'); })).kind, 'x');
 });
@@ -2248,7 +2249,7 @@ test('sessione presa da un altro dispositivo: la versione che non si carica dice
 });
 
 test('versione che non si carica per un guasto di passaggio: la run resta in coda, il fermo e\' di ambiente', async () => {
-  for (const [esito, kind] of [[{ motivo: 'nessuna risposta in tempo' }, 'tradingview_unreachable'], [{ motivo: 'HTTP 503', guasto: 'platform_unreachable' }, 'platform_unreachable'], [{ motivo: 'nessuna', assente: true }, 'version_mismatch']]) {
+  for (const [esito, kind] of [[{ motivo: 'nessuna risposta in tempo' }, 'version_not_loaded'], [{ motivo: 'HTTP 503', guasto: 'platform_unreachable' }, 'platform_unreachable'], [{ motivo: 'nessuna', assente: true }, 'version_mismatch']]) {
     const { deps, v } = bancoCaduta();
     const { nextRun } = deps.api;
     deps.api.nextRun = async () => { const x = await nextRun(); return x && { ...x, expected_version: { id: 16, version_number: '1.6.0', load: true } }; };
@@ -2256,7 +2257,7 @@ test('versione che non si carica per un guasto di passaggio: la run resta in cod
     deps.caricaVersione = async () => ({ ok: false, ...esito });
     const out = await grindSession(GRIND, deps);
     assert.deepEqual([v.status, out.failed, out.stopped_reason.kind], ['pending', 0, kind]);
-    assert.equal(/script nuovo/.test(out.stopped_reason.detail), kind === 'version_mismatch');
+    assert.equal(/Se si ripete: /.test(out.stopped_reason.detail), kind !== 'version_mismatch');
     assert.ok(out.stopped_reason.detail.includes(esito.motivo));
   }
 });
@@ -2275,4 +2276,13 @@ test('misura riuscita ma pagina guasta: non si salva, la run torna in coda; a pa
   deps.guastoPagina = async () => { letture += 1; return null; };
   assert.equal((await grindSession(GRIND, deps)).executed, 1);
   assert.deepEqual([v.backtest, letture], [1, 1]);
+});
+
+test('finalize arrivato in fondo dopo la prima rilettura: la run e\' riuscita, non rimasta in corso', async () => {
+  const { deps, v } = bancoCaduta();
+  let letture = 0;
+  deps.api.finalize = async () => { throw new Error('POST /x → fetch failed'); };
+  deps.api.getRun = async () => { letture += 1; if (letture > 3) v.status = 'done'; return { id: 1, status: v.status }; };
+  const out = await grindSession(GRIND, deps);
+  assert.deepEqual([v.status, out.executed, out.failed, out.stopped_reason, out.rows.map((r) => [r.status, r.trades])], ['done', 1, 0, null, [['done', M().total_trades]]]);
 });

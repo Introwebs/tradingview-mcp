@@ -18,7 +18,7 @@ const V17 = '//@version=6\nstrategy("S")\nx = input.bool(true, "Breakeven")\nplo
 function pagina({
   salvate = { '1.0': 'vecchio', '2.0': V16, '3.0': V17 }, inserisci = 'giusta', facade = 'ok', caricamenti = 2, listaOk = true,
   suGrafico = [{ id: 'old', script_id: ID, ver: '3.0' }], togliVecchio = true, dopoAttese = 0, stato = null,
-  mutoPer = Infinity, aMano = null, statoVecchio = null, valoriVecchio = null, proprietaNuovo = 'pyramiding', dopoTolto = null, defval = null, nomeScript = 'S',
+  mutoPer = Infinity, altroCodice = null, aMano = null, statoVecchio = null, valoriVecchio = null, proprietaNuovo = 'pyramiding', dopoTolto = null, defval = null, nomeScript = 'S',
 } = {}) {
   const visto = { get: [], inserite: [], tolti: [] };
   const crea = ({ id, script_id, ver, nome = 'S', strategia = true }) => {
@@ -64,7 +64,7 @@ function pagina({
         if (inserisci === 'errore') throw new Error('limite di studi');
         const aggiungi = () => {
           n += 1;
-          const s = crea({ id: `new${n}`, script_id: ID, ver: inserisci === 'altra' ? '3.0' : cosa.pineVersion });
+          const s = crea({ id: `new${n}`, script_id: cosa.pineId, ver: inserisci === 'altra' ? '3.0' : cosa.pineVersion });
           studi.push(s);
           return s;
         };
@@ -87,6 +87,7 @@ function pagina({
     if (url.includes('/list/')) return { ok: true, status: 200, json: async () => [{ scriptIdPart: 'USER;altro', scriptName: 'Altro', version: '1.0' }, { scriptIdPart: ID, scriptName: nomeScript, version: `${Object.keys(salvate).length}.0` }] };
     const [, id, v] = /\/get\/([^/]+)\/([^/]+)$/.exec(url);
     visto.get.push(v);
+    if (altroCodice && decodeURIComponent(id) === 'USER;altro') return { ok: true, status: 200, json: async () => ({ source: altroCodice }) };
     if (decodeURIComponent(id) !== ID || !(v in salvate)) return { ok: false, status: 404, json: async () => ({}) };
     return { ok: true, status: 200, json: async () => ({ source: salvate[v] }) };
   };
@@ -204,7 +205,7 @@ test('nessuna versione col codice, elenco degli studi illeggibile o facade giu �
 test('la ricerca ha un tetto: le ultime 50 versioni', async () => {
   const p = pagina({ salvate: Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`${i + 1}.0`, `codice ${i}`])) });
   const r = await caricaVersione(CARICA, deps(p));
-  assert.equal(p.visto.get.length, 50);
+  assert.equal(p.visto.get.length, 51, '50 dello script, e l\'ultima dell\'altro');
   assert.match(r.motivo, /ultime 50 versioni/);
 });
 
@@ -537,9 +538,9 @@ test('la giusta non si carica: solo un codice che manca o e\' davvero un altro e
     assert.ok(r.errore);
     assert.deepEqual(p.studi(), [['old', '3.0']], 'il grafico resta com\'era');
     testi.push(r.errore);
-    return [r.guasto, /script nuovo/.test(r.errore)];
+    return [r.guasto, /Se si ripete: .*(script nuovo|controlla le Proprietà)/.test(r.errore) ? 'se si ripete' : /Cosa fare: .*script nuovo/.test(r.errore)];
   };
-  const TV = ['tradingview_unreachable', false];
+  const TV = ['version_not_loaded', 'se si ripete'];
   const SBAGLIATA = [undefined, true];
   const DEFINITIVA = [undefined, false];
   const testi = [];
@@ -547,7 +548,12 @@ test('la giusta non si carica: solo un codice che manca o e\' davvero un altro e
   await new Promise((s) => setTimeout(s, 80));
   assert.deepEqual(await prova({ facade: 'giu' }), TV, 'elenco non letto');
   assert.deepEqual(await prova({}, { code: 'altro', evaluate: (e, o, vero) => (e.includes('/get/') ? { motivo: 'HTTP 503' } : vero(e, o)) }), TV, 'sorgenti non letti');
-  assert.deepEqual(await prova({}, { d: { api: { versionCode: async () => { throw new Error('GET /x → HTTP 503: corpo'); } } } }), ['platform_unreachable', false]);
+  assert.deepEqual(await prova({}, { d: { api: { versionCode: async () => { throw new Error('GET /x → HTTP 503: corpo'); } } } }), ['platform_unreachable', 'se si ripete']);
+  assert.deepEqual(await prova({ valoriVecchio: [{ id: 'in_0', value: 2 }] }), TV, 'una Proprieta\' che non si legge mai');
+  assert.match(testi.at(-1), /Se si ripete: metti tu .*controlla le Proprietà/);
+  assert.doesNotMatch(testi.at(-1), /script nuovo/);
+  assert.deepEqual(await prova({}, { d: { api: { versionCode: async () => ({ code: null, motivo: 'questo utente non può vedere il codice della strategia' }) } } }), ['version_code_unavailable', false]);
+  assert.match(testi.at(-1), /non può vedere.*Cosa fare: /);
   assert.deepEqual(await prova({ caricamenti: Infinity }), TV, 'non finisce di caricarsi');
   assert.deepEqual(await prova({}, { code: 'altro' }), SBAGLIATA, 'codice non salvato');
   assert.deepEqual(await prova({ inserisci: 'altra' }), DEFINITIVA, 'caricata un\'altra');
@@ -556,4 +562,28 @@ test('la giusta non si carica: solo un codice che manca o e\' davvero un altro e
   assert.match(testi.at(-1), /pyramiding.*Cosa fare: .*Proprietà/);
   assert.deepEqual(await prova({ stato: 'Division by zero' }), DEFINITIVA, 'versione in errore');
   assert.match(testi.at(-1), /Division by zero.*Cosa fare: .*correggi il codice/);
+});
+
+test('la versione giusta sta in un altro script salvato: si carica quella, con le Proprieta\' del grafico', async () => {
+  const p = pagina({ salvate: { '1.0': 'vecchio', '2.0': V17 }, altroCodice: V16 });
+  const r = await caricaVersione(CON_PROPRIETA, deps(p));
+  assert.deepEqual([r.ok, r.script_id, r.tv_version, p.studi()], [true, 'USER;altro', '1.0', [['new1', '1.0']]]);
+  assert.equal(p.chart.getStudyById('new1').getInputValues()[1].value, 5);
+  // Lo script tolto dai salvati non chiude la ricerca.
+  const q = pagina({ suGrafico: [{ id: 'old', script_id: 'USER;tolto', ver: '3.0' }], altroCodice: V16 });
+  assert.equal((await caricaVersione({ ...CARICA, script_id: 'USER;tolto' }, deps(q))).ok, true);
+});
+
+test('codice della piattaforma: vuoto o non visibile e\' definitivo, una rete che cade no', async () => {
+  const con = async (versionCode) => { const r = await caricaVersione(CARICA, { ...deps(pagina()), api: { versionCode } }); return r.definitivo ?? r.guasto; };
+  assert.equal(await con(async () => ({ code: '' })), 'version_code_unavailable');
+  assert.equal(await con(async () => { throw new Error('GET /api/v1/versions/16 → HTTP 403: no'); }), 'version_code_unavailable');
+  assert.equal(await con(async () => { throw new Error('GET /api/v1/versions/16 → HTTP 503: no'); }), 'platform_unreachable');
+  const via = (status) => makeApi({ base: 'https://a.test', token: 'T', fetchImpl: async (url) => {
+    if (url.includes('/api/v1/versions/')) return { ok: true, status: 200, json: async () => ({ data: { id: 16, version_number: '1.6.0', code_url: 'https://a.test/codice' } }) };
+    if (!status) throw new Error('fetch failed');
+    return { ok: false, status, text: async () => '' };
+  } });
+  assert.equal(await con((id) => via(null).versionCode(id)), 'platform_unreachable');
+  assert.equal(await con((id) => via(404).versionCode(id)), 'version_code_unavailable');
 });
