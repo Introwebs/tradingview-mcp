@@ -178,7 +178,8 @@ export async function openTestPeriodMenu({ evaluate = realEvaluate } = {}) {
       // grind si e' fermato due volte su "voce non trovata" mentre la voce c'era eccome, e il vero
       // problema era il pannello che ensureTesterPanel aveva appena richiuso da solo.
       if (!b) return { bottoneTrovato: false, voci: [] };
-      b.click();
+      // Menu gia' aperto: un secondo click lo CHIUDEREBBE (e le voci sparirebbero). aria-expanded e' affidabile.
+      if (b.getAttribute('aria-expanded') !== 'true') b.click();
       var out = [];
       // La voce del range personalizzato per data-qa-id: non dipende dalla lingua.
       var cu = document.querySelector('[data-qa-id="custom-date-range-item"]');
@@ -207,11 +208,34 @@ export async function openTestPeriodMenu({ evaluate = realEvaluate } = {}) {
   return { bottoneTrovato: !!out?.bottoneTrovato, voci: Array.isArray(out?.voci) ? out.voci : [] };
 }
 
-/** Chiude il menu se e' rimasto aperto (Escape), per non lasciare overlay sul chart. */
+/**
+ * JS iniettato che chiude il menu e la finestra delle date (misurato dal vivo, 2026-12-21):
+ *  - il menu NON si chiude con Escape (nemmeno reale per l'evento sintetico): si chiude cliccando di
+ *    nuovo il pulsante quando aria-expanded e' "true". Lasciarlo aperto fa fare il toggle al click
+ *    successivo, che lo chiude e lo lascia vuoto;
+ *  - la finestra delle date e' un `[role="dialog"]` e Escape non la chiude: si preme il SUO pulsante
+ *    `[data-qa-id="close"]`, cercato solo dentro il dialog piu' vicino che contiene i campi data
+ *    (mai un "close" di un'altra finestra).
+ */
+const CHIUDI_MENU_JS = `
+  var mb = document.querySelector('[data-qa-id="date-range-menu"]');
+  if (mb && mb.getAttribute('aria-expanded') === 'true') mb.click();
+`;
+const CHIUDI_DIALOG_JS = `
+  var campi = document.querySelectorAll('input[placeholder="YYYY-MM-DD"]');
+  if (campi.length) {
+    var dlg = campi[0].parentElement;
+    while (dlg && dlg.getAttribute('role') !== 'dialog') dlg = dlg.parentElement;
+    var cx = dlg && dlg.querySelector('[data-qa-id="close"]');
+    if (cx) cx.click();
+  }
+`;
+
+/** Chiude il menu del periodo se e' rimasto aperto. */
 export async function closeTestPeriodMenu({ evaluate = realEvaluate } = {}) {
   await evaluate(`
     (function() {
-      try { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch (e) {}
+      try { ${CHIUDI_MENU_JS} } catch (e) {}
       return true;
     })()
   `);
@@ -220,28 +244,13 @@ export async function closeTestPeriodMenu({ evaluate = realEvaluate } = {}) {
 /**
  * Chiude la finestra delle date e il menu del periodo, se sono rimasti aperti. Si chiama a OGNI
  * uscita di `setCustomPeriod`: con il periodo richiesto uguale all'attivo la finestra restava
- * aperta, e un overlay aperto sporca la run dopo. Il pulsante `[data-qa-id="close"]` si preme solo
- * se sta nella stessa finestra dei campi data (altrimenti potrebbe essere di un'altra cosa);
- * altrimenti Escape.
+ * aperta, e un overlay aperto sporca la run dopo.
  */
 export async function chiudiPopupPeriodo({ evaluate = realEvaluate } = {}) {
   await evaluate(`
     (function() {
-      function esc() { try { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch (e) {} }
-      try {
-        var ins = document.querySelectorAll('input[placeholder="YYYY-MM-DD"]');
-        if (ins.length) {
-          var box = ins[0].parentElement, chiuso = false;
-          for (var up = 0; up < 8 && box && !chiuso; up++) {
-            var x = box.querySelector && box.querySelector('[data-qa-id="close"]');
-            if (x && box.querySelectorAll('input[placeholder="YYYY-MM-DD"]').length >= 2) { x.click(); chiuso = true; }
-            box = box.parentElement;
-          }
-          if (!chiuso) esc();
-        }
-        var b = document.querySelector('[data-qa-id="date-range-menu"]');
-        if (b && b.getAttribute('aria-expanded') === 'true') esc();
-      } catch (e) {}
+      try { ${CHIUDI_DIALOG_JS} } catch (e) {}
+      try { ${CHIUDI_MENU_JS} } catch (e) {}
       return true;
     })()
   `);

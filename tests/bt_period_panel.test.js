@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseDataItaliana, parseEtichettaPeriodo, parseData, setCustomPeriod, readTestPeriod, attendiPulsantePeriodo, etichettaSembraPeriodo, VOCE_MENU_PERIODO } from '../src/core/btPeriod.js';
+import { parseDataItaliana, parseEtichettaPeriodo, parseData, setCustomPeriod, readTestPeriod, attendiPulsantePeriodo, openTestPeriodMenu, etichettaSembraPeriodo, VOCE_MENU_PERIODO } from '../src/core/btPeriod.js';
 import { numeroItaliano, parsePannello, readPanelMetrics, ensureTesterPanel, reportSenzaTrade, eBloccoStatistiche, leggiStatoTester } from '../src/core/btPanel.js';
 import { uiState } from '../src/core/health.js';
 import { openPanel } from '../src/core/ui.js';
@@ -663,56 +663,106 @@ test('setCustomPeriod: periodo richiesto uguale all\'attivo -> nessun menu, appl
   assert.ok(out.label);
 });
 
-/** Registra se, all'uscita, e' partita l'evaluate che chiude finestra delle date e menu. */
-function stubUscite({ voci, riempito = null, labelIniziale = '1 gen 2020 — 11 ago 2026Esteso' }) {
-  const visti = { chiusure: 0 };
-  const evaluate = async (js) => {
-    if (/data-qa-id="close"/.test(js)) { visti.chiusure++; return true; }
-    if (/getBoundingClientRect/.test(js) && /title-/.test(js)) return { bottoneTrovato: true, voci };
-    if (/placeholder="YYYY-MM-DD"/.test(js) && /valori/.test(js)) return riempito;
-    if (/date-range-menu/.test(js)) return { trovato: true, label: labelIniziale, larghezza: 497 };
-    return null;
+// DOM finto CON STATO: menu e finestra delle date si aprono e si chiudono davvero, cosi' si
+// asserisce lo stato FINALE e non che sia partito un certo JS. Comportamento misurato dal vivo il
+// 2026-12-21: il menu si chiude solo ricliccando il pulsante (aria-expanded), la finestra
+// (`[role="dialog"]`) solo col SUO pulsante close; Escape non chiude nessuno dei due.
+function paginaConStato({ conCustom = true, menuAperto = false, fill, labelIniziale = '1 gen 2020 — 11 ago 2026' } = {}) {
+  const st = { menuOpen: menuAperto, dialogOpen: false, unrelatedClicks: 0, applicato: false, clicksMenuBtn: 0 };
+  const el = (extra = {}) => ({ parentElement: null, textContent: '', getAttribute: () => null,
+    querySelector: () => null, querySelectorAll: () => [], click() {}, offsetParent: {}, offsetWidth: 497,
+    getBoundingClientRect: () => ({ x: 100, y: 200, width: 120, height: 20 }), ...extra });
+  const btn = el({
+    getAttribute: (n) => (n === 'aria-expanded' ? String(st.menuOpen) : n === 'aria-label'
+      ? (st.applicato ? '4 ago 2026 — 11 ago 2026' : labelIniziale) : null),
+    click() { st.clicksMenuBtn++; st.menuOpen = !st.menuOpen; },
+  });
+  const voce = el({ textContent: 'Range date personalizzato' });
+  const titolo = el({ textContent: 'Ultimi 7 giorni' });
+  const chiudiDialog = el({ click() { st.dialogOpen = false; } });
+  const altroClose = el({ click() { st.unrelatedClicks++; } });
+  const dlg = el({ getAttribute: (n) => (n === 'role' ? 'dialog' : null), querySelector: (q) => (/close/.test(q) ? chiudiDialog : null) });
+  const involucro = el({ parentElement: dlg });
+  const campo = el({ parentElement: involucro });
+  const tester = el({ offsetWidth: 497, querySelectorAll: () => [] });
+  const document = {
+    body: el(),
+    querySelector: (q) => {
+      if (/date-range-menu/.test(q)) return btn;
+      if (/custom-date-range-item/.test(q)) return st.menuOpen && conCustom ? voce : null;
+      if (/backtesting/.test(q)) return tester;
+      if (/data-qa-id="close"/.test(q)) return altroClose; // la trappola: un close che NON e' del dialog
+      return null;
+    },
+    querySelectorAll: (q) => {
+      if (/YYYY-MM-DD/.test(q)) return st.dialogOpen ? [campo, campo] : [];
+      if (/title-/.test(q)) return st.menuOpen ? [titolo] : [];
+      return [];
+    },
   };
-  return { evaluate, visti };
+  const evaluate = async (js) => {
+    if (/valori/.test(js)) return fill; // compilazione dei campi: la logica React non si simula
+    return new Function('document', `return ${js.trim()};`)(document);
+  };
+  const mouseClick = async ({ x, y }) => {
+    if (y === 9) { st.applicato = true; return; }           // conferma: applica, ma la finestra resta
+    if (st.menuOpen) { st.menuOpen = false; st.dialogOpen = true; } // voce del menu -> apre la finestra
+  };
+  return { st, evaluate, mouseClick };
 }
+const FILL_OK = { ok: true, valori: ['2026-08-04', '2026-08-11'], submit: { x: 5, y: 9 } };
+const chiamaSet = (p, extra = {}) => setCustomPeriod('2026-08-04', '2026-08-11', { evaluate: p.evaluate, mouseClick: p.mouseClick, sleep: async () => {}, ...extra });
 
-test('setCustomPeriod: voce non trovata -> menu e finestra chiusi all\'uscita', async () => {
-  const { evaluate, visti } = stubUscite({ voci: [{ testo: 'Ultimi 7 giorni', x: 1, y: 2 }] });
-  const out = await setCustomPeriod('2026-08-04', '2026-08-11', { evaluate, mouseClick: async () => {}, sleep: async () => {} });
-  assert.equal(out.applied, false);
-  assert.ok(visti.chiusure >= 1);
+test('uscita "voce non trovata": il menu e\' CHIUSO alla fine', async () => {
+  const p = paginaConStato({ conCustom: false, fill: FILL_OK });
+  const out = await chiamaSet(p);
+  assert.match(out.error, /voce del range personalizzato non trovata/);
+  assert.equal(p.st.menuOpen, false);
+  assert.equal(p.st.unrelatedClicks, 0);
 });
 
-test('setCustomPeriod: finestra non compilabile -> chiusa all\'uscita', async () => {
-  const { evaluate, visti } = stubUscite({ voci: [{ testo: 'Range', custom: true, x: 3, y: 4 }], riempito: { ok: false, campi: 0 } });
-  const out = await setCustomPeriod('2026-08-04', '2026-08-11', { evaluate, mouseClick: async () => {}, sleep: async () => {} });
-  assert.equal(out.applied, false);
-  assert.ok(visti.chiusure >= 1);
-});
-
-test('setCustomPeriod: eccezione in mezzo -> finestra chiusa e l\'eccezione risale', async () => {
-  const { evaluate, visti } = stubUscite({ voci: [{ testo: 'Range', custom: true, x: 3, y: 4 }] });
-  await assert.rejects(
-    setCustomPeriod('2026-08-04', '2026-08-11', { evaluate, mouseClick: async () => { throw new Error('cdp caduto'); }, sleep: async () => {} }),
-    /cdp caduto/,
-  );
-  assert.ok(visti.chiusure >= 1);
-});
-
-test('setCustomPeriod: successo -> anche qui nulla resta aperto', async () => {
-  let applicato = false;
-  const base = stubUscite({ voci: [{ testo: 'Range date personalizzato', custom: true, x: 3, y: 4 }],
-    riempito: { ok: true, valori: ['2026-08-04', '2026-08-11'], submit: { x: 9, y: 9 } } });
-  const evaluate = async (js) => {
-    if (/_paPeriodBtn/.test(js) && !/getBoundingClientRect/.test(js)) {
-      const label = applicato ? '4 ago 2026 — 11 ago 2026' : '1 gen 2020 — 11 ago 2026';
-      return /trovato/.test(js) ? { trovato: true, label, larghezza: 497 } : label;
-    }
-    return base.evaluate(js);
-  };
-  const out = await setCustomPeriod('2026-08-04', '2026-08-11', { evaluate, mouseClick: async ({ y }) => { if (y === 9) applicato = true; }, sleep: async () => {} });
+test('uscita con successo: la finestra delle date e\' CHIUSA alla fine, anche se TV l\'aveva lasciata aperta', async () => {
+  const p = paginaConStato({ fill: FILL_OK });
+  const out = await chiamaSet(p);
   assert.equal(out.applied, true);
-  assert.ok(base.visti.chiusure >= 1);
+  assert.equal(p.st.dialogOpen, false);
+  assert.equal(p.st.menuOpen, false);
+  assert.equal(p.st.unrelatedClicks, 0);
+});
+
+test('uscita "dialog non compilabile": finestra CHIUSA', async () => {
+  const p = paginaConStato({ fill: { ok: false, campi: 1 } });
+  const out = await chiamaSet(p);
+  assert.match(out.error, /non compilabile/);
+  assert.equal(p.st.dialogOpen, false);
+  assert.equal(p.st.unrelatedClicks, 0);
+});
+
+test('uscita "valori non accettati": finestra CHIUSA', async () => {
+  const p = paginaConStato({ fill: { ok: true, valori: ['2026-08-04', '1999-01-01'], submit: { x: 5, y: 9 } } });
+  const out = await chiamaSet(p);
+  assert.match(out.error, /non hanno accettato/);
+  assert.equal(p.st.dialogOpen, false);
+  assert.equal(p.st.unrelatedClicks, 0);
+});
+
+test('uscita con eccezione: finestra CHIUSA e l\'eccezione risale', async () => {
+  const p = paginaConStato({ fill: FILL_OK });
+  let n = 0;
+  await assert.rejects(chiamaSet(p, { mouseClick: async (c) => { if (++n === 2) throw new Error('cdp caduto'); return p.mouseClick(c); } }), /cdp caduto/);
+  assert.equal(p.st.dialogOpen, false);
+  assert.equal(p.st.unrelatedClicks, 0);
+});
+
+test('menu GIA\' aperto: non si riclicca il pulsante e le voci si trovano', async () => {
+  const p = paginaConStato({ menuAperto: true, fill: FILL_OK });
+  const { bottoneTrovato, voci } = await openTestPeriodMenu({ evaluate: p.evaluate });
+  assert.equal(bottoneTrovato, true);
+  assert.ok(voci.some((v) => v.custom), 'voce personalizzata non letta');
+  assert.equal(p.st.clicksMenuBtn, 0);
+  assert.equal(p.st.menuOpen, true);
+  const out = await chiamaSet(p);
+  assert.equal(out.applied, true);
 });
 
 test('la voce del range personalizzato si cerca PRIMA per data-qa-id, e il filtro a testo ha le voci inglesi', () => {
