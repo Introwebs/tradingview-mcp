@@ -11,10 +11,15 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
 import vm from 'node:vm';
+import { readFileSync } from 'node:fs';
 import {
   FIND_MONACO, FIND_IDENTITY, ensurePineEditorOpen, openScript, getIdentity, getSource, setSource, newScript,
-  readScriptSource,
+  readScriptSource, save, FIND_DIRTY, FIND_MODIFICHE,
 } from '../src/core/pine.js';
+import { preparaTradingView } from '../src/core/btPronto.js';
+
+// Modelli veri degli script nuovi, letti dal vivo (interfaccia italiana).
+const MODELLI = JSON.parse(readFileSync(new URL('./fixtures/modelli_pine.json', import.meta.url), 'utf8'));
 
 const FIBER_KEY = '__reactFiber$fake123';
 
@@ -171,13 +176,14 @@ function pagina({
   aperto = false, identita = null, classe = 'x saved-abc', servizio = true, senzaScript = true,
   pulsante = false, menu = false, finestra = true, scripts = SCRIPT, erroreElenco = false,
   apre = (rif) => rif.scriptIdPart, tardi = null, crea = true, estranei = false,
+  codice = 'riga 1\nriga 2', salva = 'ok',
 } = {}) {
   const s = { aperto, identita, classe, righe: false, vociMenu: false, menuProdotti: false };
   const log = [];
   const aperture = [];
   let t = 0;
   let apertoA = null;
-  const testo = { v: 'riga 1\nriga 2' };
+  const testo = { v: codice };
 
   const identitaDi = (id) => {
     const x = scripts.find((y) => y.scriptIdPart === id);
@@ -205,9 +211,11 @@ function pagina({
       if (id) { apertoA = null; s.aperto = true; s.identita = identitaDi(id); s.classe = 'x saved-abc'; }
     },
   };
+  const layout = { closeSidePanel: (n) => { log.push(`chiuso:${n}`); s.aperto = false; } };
   const moduli = servizio ? {
-    d: { src: 'createServiceDescriptor)("pine.editor-api")', exports: { X: {} } },
-    s: { src: '{serviceOrNull:()=>f}', exports: { serviceOrNull: () => svc } },
+    d: { src: 'createServiceDescriptor)("pine.editor-api")', exports: { X: { svc } } },
+    l: { src: 'createServiceDescriptor)("PageLayoutService")', exports: { X: { svc: layout } } },
+    s: { src: '{serviceOrNull:()=>f}', exports: { serviceOrNull: (x) => x.svc } },
   } : {};
   const q = (id) => moduli[id].exports;
   q.m = Object.fromEntries(Object.entries(moduli).map(([id, m]) => [id, new Function(`/* ${m.src} */`)]));
@@ -233,13 +241,25 @@ function pagina({
   const estraneo = nodo('Editor Pine', () => log.push('estraneo'));
   const vociCrea = ['indicator', 'strategy', 'library'].map((tipo) => nodo(tipo, () => {
     log.push(`crea:${tipo}`);
-    if (crea) { apertoA = null; s.identita = null; s.classe = 'x saved-abc'; testo.v = `//@version=6\n${tipo}("Il mio script")`; }
+    if (crea) { apertoA = null; s.identita = null; s.classe = 'x unsaved-abc'; testo.v = MODELLI[tipo]; }
   }));
   const bottoneProdotti = nodo('Prodotti', () => { log.push('prodotti'); s.menuProdotti = !s.menuProdotti; });
 
   const document = {
     querySelector(sel) {
-      if (sel.includes('pine-script-save-button')) return s.aperto && s.classe !== null ? { className: s.classe } : null;
+      if (sel.includes('popupDialog-')) {
+        if (!s.dialogo) return null;
+        const conferma = nodo('Salva', () => {
+          log.push('salvato');
+          s.dialogo = false;
+          if (salva !== 'niente') s.identita = { ...VWAP, scriptIdPart: 'USER;nuovo', scriptName: 'Nuovo' };
+          if (salva === 'ok') s.classe = 'x saved-abc';
+        });
+        return { querySelector: (k) => (k.includes('save-btn') ? conferma : null) };
+      }
+      if (sel.includes('pine-script-save-button')) {
+        return s.aperto && s.classe !== null ? { className: s.classe, click: () => { s.dialogo = !s.identita; } } : null;
+      }
       if (sel.includes('pine-dialog-button')) return pulsante ? nodo('', () => apri('pulsante')) : null;
       if (sel.includes('pine-script-title-button')) return s.aperto ? nodo('', () => { s.vociMenu = true; }) : null;
       return null;
@@ -584,5 +604,116 @@ describe('readScriptSource — mai il primo di piu\' script', () => {
       await assert.rejects(readScriptSource({ name }, pagina({ scripts }).deps), /USER;a.*passa l'id/);
     }
     await assert.rejects(readScriptSource({ name: 'Alf' }, pagina({ scripts }).deps), /Nessuno script/);
+  });
+});
+
+describe('FIND_MODIFICHE — uno script nuovo mai toccato non ha nulla da perdere', () => {
+  const nuovo = (codice, extra = {}) => pagina({ aperto: true, classe: 'x unsaved-abc', codice, ...extra });
+  const modificato = (codice, extra) => nuovo(codice, extra).deps.evaluate(FIND_MODIFICHE);
+
+  for (const [tipo, modello] of Object.entries(MODELLI)) {
+    test(`${tipo}: modello intatto = non modificato, FIND_DIRTY resta grezzo`, async () => {
+      assert.equal(await modificato(modello), false);
+      assert.equal(await nuovo(modello).deps.evaluate(FIND_DIRTY), true);
+    });
+
+    test(`${tipo}: tollera solo autore, versione, titolo, fine riga e spazi in coda`, async () => {
+      for (const v of [
+        modello.replace('© PineAlgos', '© Un Altro'),
+        modello.replace('@version=6', '@version=7'),
+        modello.replace(/\("[^"]*"/, '("My script"'),
+        modello.replace(/\n/g, '\r\n'),
+        modello.replace(/\n/g, '  \n'),
+        modello.trimEnd(),
+        `${modello}\n\n`,
+      ]) assert.equal(await modificato(v), false, JSON.stringify(v));
+    });
+
+    test(`${tipo}: un carattere in piu' o in meno, ovunque dopo l'intestazione, = modificato`, async () => {
+      const righe = modello.split('\n');
+      for (let i = 2; i < righe.length; i++) {
+        const con = (r) => [...righe.slice(0, i), r, ...righe.slice(i + 1)].join('\n');
+        assert.equal(await modificato(con(`${righe[i]}x`)), true, `riga ${i + 1}, in coda`);
+        assert.equal(await modificato(con(`x${righe[i]}`)), true, `riga ${i + 1}, in testa`);
+        // La riga vuota in fondo e' spazio in coda: li' uno spazio davanti e' tollerato.
+        if (righe[i]) assert.equal(await modificato(con(` ${righe[i]}`)), true, `riga ${i + 1}, spazio`);
+        if (righe[i]) assert.equal(await modificato(con(righe[i].slice(0, -1))), true, `riga ${i + 1}, tolto`);
+      }
+      assert.equal(await modificato(`\n${modello}`), true);
+      assert.equal(await modificato(`${modello}// nota\n`), true);
+      assert.equal(await modificato(modello.split('\n').slice(2).join('\n')), true, 'senza intestazione');
+    });
+
+    test(`${tipo}: con un'identita' vale il segnale grezzo`, async () => {
+      assert.equal(await modificato(modello, { identita: ORB }), true);
+      assert.equal(await modificato(modello, { identita: ORB, classe: 'x saved-abc' }), false);
+    });
+  }
+
+  test('numeri cambiati, tab diventati spazi, commento in intestazione: modificato', async () => {
+    for (const v of [
+      MODELLI.strategy.replace('14', '15'),
+      MODELLI.strategy.replace('overlay=true', 'overlay=false'),
+      MODELLI.library.replace('\tx', '    x'),
+      MODELLI.indicator.replace('// © PineAlgos', 'x = 1'),
+      MODELLI.indicator.replace(/^.*\n/, '// il mio appunto\n'),
+    ]) assert.equal(await modificato(v), true, JSON.stringify(v));
+  });
+
+  test('editor vuoto senza identita\' = non modificato; con identita\' = modificato', async () => {
+    for (const v of ['', ' \n']) {
+      assert.equal(await modificato(v), false);
+      assert.equal(await modificato(v, { identita: ORB }), true);
+    }
+  });
+
+  test('stato ignoto resta ignoto, anche sul modello intatto', async () => {
+    assert.equal(await modificato(MODELLI.indicator, { classe: 'x altra' }), null);
+  });
+});
+
+describe('script nuovo mai toccato: nessun vicolo cieco', () => {
+  for (const type of ['strategy', 'library', 'indicator']) {
+    test(`newScript ${type}, poi un altro newScript, poi openScript`, async () => {
+      const p = pagina({ aperto: true, identita: ORB });
+      await newScript({ type }, p.deps);
+      assert.equal((await getIdentity(p.deps)).has_unsaved_changes, false);
+      await newScript({ type }, p.deps);
+      assert.equal((await openScript({ name: 'VWAP New York 15m' }, p.deps)).script_id, 'USER;vwap');
+    });
+  }
+
+  test('script nuovo con del codice: rifiuto che dice cos\'e\' e cosa fare', async () => {
+    const p = pagina({ aperto: true, classe: 'x unsaved-abc', codice: `${MODELLI.strategy}x` });
+    for (const prova of [openScript({ name: 'ORB' }, p.deps), newScript({ type: 'strategy' }, p.deps)]) {
+      await assert.rejects(prova, /script nuovo, mai salvato.*In TradingView.*salva.*scarta.*riprova/i);
+    }
+    assert.deepEqual(p.log, []);
+  });
+
+  test('script salvato con modifiche: il rifiuto dice quale e cosa fare', async () => {
+    const p = pagina({ aperto: true, identita: ORB, classe: 'x unsaved-abc' });
+    for (const prova of [openScript({ name: 'VWAP New York 15m' }, p.deps), newScript({ type: 'strategy' }, p.deps)]) {
+      await assert.rejects(prova, /modifiche non salvate su "ORB" \(USER;orb\).*In TradingView.*salva.*scarta.*riprova/i);
+    }
+  });
+
+  test('save del modello intatto: riesce solo se TradingView conferma il salvataggio', async () => {
+    const con = (salva) => pagina({ aperto: true, classe: 'x unsaved-abc', codice: MODELLI.strategy, salva });
+    const r = await save({ name: 'Nuovo' }, con('ok').deps);
+    assert.equal(r.script_id, 'USER;nuovo');
+    assert.equal(r.created, true);
+    await assert.rejects(save({ name: 'Nuovo' }, con('niente').deps), /Save did not complete/);
+    await assert.rejects(save({ name: 'Nuovo' }, con('soloIdentita').deps), /still reports unsaved changes/);
+  });
+
+  test('btPronto: chiude l\'editor sul modello intatto, non se c\'e\' anche solo un carattere', async () => {
+    const prepara = (p) => preparaTradingView({ ...p.deps, client: {}, ensureTesterPanel: async () => ({ ok: true }) });
+    const p = pagina({ aperto: true, classe: 'x unsaved-abc', codice: MODELLI.library });
+    assert.equal((await prepara(p)).nota, undefined);
+    assert.deepEqual(p.log, ['chiuso:pine']);
+    const q = pagina({ aperto: true, classe: 'x unsaved-abc', codice: `${MODELLI.library}x` });
+    assert.match((await prepara(q)).nota, /modifiche non salvate/);
+    assert.deepEqual(q.log, []);
   });
 });

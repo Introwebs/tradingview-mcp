@@ -15,7 +15,7 @@
 import { evaluate as realEvaluate, getClient } from '../connection.js';
 import { ensureTesterPanel as realEnsureTesterPanel } from './btPanel.js';
 import { attendiPulsantePeriodo } from './btPeriod.js';
-import { FIND_DIRTY } from './pine.js';
+import { FIND_MODIFICHE } from './pine.js';
 import { trovaServizio } from './tvServizi.js';
 
 const dormi = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -36,7 +36,7 @@ const LEGGI_STATO = `
     return {
       nascosta: !!document.hidden,
       editor: ${EDITOR_VISIBILE},
-      sporco: ${FIND_DIRTY},
+      sporco: ${FIND_MODIFICHE},
     };
   })()
 `;

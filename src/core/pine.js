@@ -117,6 +117,86 @@ export const FIND_DIRTY = `
   })()
 `;
 
+/**
+ * Forma confrontabile di uno script nuovo, o null se non ha l'intestazione dei modelli di TradingView.
+ * Toglie solo cio' che TradingView cambia da se': le due righe di commento iniziali (licenza e autore),
+ * il numero di //@version, il titolo (tradotto), i fine riga e gli spazi in coda. Tutto il resto conta.
+ * Gira anche nella pagina: deve restare autonoma.
+ */
+function normalizzaModello(testo) {
+  const righe = String(testo).replace(/\r\n?/g, '\n').split('\n').map((r) => r.replace(/[ \t]+$/, ''));
+  if (!/^\/\/.*mozilla\.org\/MPL/.test(righe[0]) || !/^\/\/ ©/.test(righe[1] || '')) return null;
+  return righe.slice(2).join('\n').replace(/\n+$/, '')
+    .replace(/^\/\/@version=\d+$/m, '//@version=N')
+    .replace(/^(strategy|library|indicator)\("[^"\\\n]*"/m, '$1("T"');
+}
+
+// I modelli di «Crea nuovo», letti dal vivo. Se TradingView li cambia, uno script nuovo torna a
+// risultare "modificato": si rifiuta una volta di troppo, non si perde nulla.
+const INTESTAZIONE = '// https://mozilla.org/MPL/2.0/\n// ©\n';
+const MODELLI = [
+  `
+//@version=6
+strategy("T", overlay=true, fill_orders_on_standard_ohlc = true)
+
+longCondition = ta.crossover(ta.sma(close, 14), ta.sma(close, 28))
+if (longCondition)
+    strategy.entry("My Long Entry Id", strategy.long)
+
+shortCondition = ta.crossunder(ta.sma(close, 14), ta.sma(close, 28))
+if (shortCondition)
+    strategy.entry("My Short Entry Id", strategy.short)
+`,
+  `
+//@version=6
+
+// @description TODO: add library description here
+library("T")
+
+// @function TODO: add function description here
+// @param x TODO: add parameter x description here
+// @returns TODO: add what function returns
+export fun(float x) =>
+\t//TODO : add function body and return value here
+\tx
+`,
+  `
+//@version=6
+indicator("T")
+plot(close)
+`,
+].map((m) => normalizzaModello(INTESTAZIONE + m));
+
+/**
+ * Ci sono modifiche che si perderebbero cambiando script o chiudendo l'editor? Come FIND_DIRTY, ma uno
+ * script nuovo mai toccato (modello intatto o editor vuoto, senza identita') vale false: TradingView lo
+ * segna `unsaved-` appena creato, e chi chiede "posso cambiare?" resterebbe bloccato per sempre.
+ * NON serve a provare un salvataggio: per quello resta FIND_DIRTY.
+ */
+export const FIND_MODIFICHE = `
+  (function() {
+    var sporco = ${FIND_DIRTY};
+    if (sporco !== true || ${FIND_IDENTITY} !== null) return sporco;
+    var m = ${FIND_MONACO};
+    if (!m) return sporco;
+    var testo = m.editor.getValue();
+    if (typeof testo !== 'string') return sporco;
+    if (testo.trim() === '') return false;
+    return ${JSON.stringify(MODELLI)}.indexOf((${normalizzaModello.toString()})(testo)) === -1;
+  })()
+`;
+
+/** Perche' non si cambia script, e cosa deve fare la persona. `stato`: true = modifiche, null = ignoto. */
+function motivoRifiuto(stato, identita) {
+  const quale = identita ? ` su "${identita.name}" (${identita.script_id})` : '';
+  if (stato !== true) {
+    return `Non so se l'editor ha modifiche non salvate${quale}. In TradingView controlla l'editor, salva o scarta le modifiche e riprova.`;
+  }
+  return identita
+    ? `L'editor ha modifiche non salvate${quale}. In TradingView salvale o scartale e riprova.`
+    : 'L\'editor ha modifiche non salvate in uno script nuovo, mai salvato. In TradingView salvalo con un nome o scartalo e riprova.';
+}
+
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 /** Dipendenze vere; i test ne passano di finte per non toccare mai TradingView. */
@@ -139,7 +219,7 @@ export async function getIdentity(deps = REALI) {
   await richiediEditor(deps);
 
   const identity = await deps.evaluate(FIND_IDENTITY);
-  const dirty = await deps.evaluate(FIND_DIRTY);
+  const dirty = await deps.evaluate(FIND_MODIFICHE);
 
   return {
     success: true,
@@ -235,7 +315,7 @@ async function mostraEditor(deps) {
  * valido solo se due letture di fila coincidono. `modifiche` null = non si e' capito.
  */
 async function attendiCaricamento(deps) {
-  const leggi = async () => ({ identita: await deps.evaluate(FIND_IDENTITY), modifiche: await deps.evaluate(FIND_DIRTY) });
+  const leggi = async () => ({ identita: await deps.evaluate(FIND_IDENTITY), modifiche: await deps.evaluate(FIND_MODIFICHE) });
   await waitFor(FIND_IDENTITY, (v) => !!v, { timeoutMs: 2000 }, deps);
 
   const scadenza = deps.now() + 3000;
@@ -263,7 +343,7 @@ async function apriEditor(deps, { stato = false } = {}) {
   if (giaAperto) {
     const identita = await deps.evaluate(FIND_IDENTITY);
     if (identita) {
-      const modifiche = await waitFor(FIND_DIRTY, (v) => typeof v === 'boolean', { timeoutMs: 2000 }, deps);
+      const modifiche = await waitFor(FIND_MODIFICHE, (v) => typeof v === 'boolean', { timeoutMs: 2000 }, deps);
       return { aperto: true, appenaAperto: false, identita, modifiche };
     }
   }
@@ -807,14 +887,8 @@ export async function smartCompile() {
  */
 export async function newScript({ type, name }, deps = REALI) {
   const { appenaAperto, identita: before, modifiche: dirtyBefore } = await richiediEditor(deps, { stato: true });
-  if (dirtyBefore === true) {
-    throw new Error(
-      `The editor has unsaved changes${before ? ` on "${before.name}"` : ''}. ` +
-      'Save or discard them before creating a new script — switching away can lose them.'
-    );
-  }
-  if (appenaAperto && dirtyBefore !== false) {
-    throw new Error('Non so se l\'editor appena aperto ha modifiche non salvate: non creo un nuovo script. Controlla l\'editor in TradingView e riprova.');
+  if (dirtyBefore === true || (appenaAperto && dirtyBefore !== false)) {
+    throw new Error(motivoRifiuto(dirtyBefore, before));
   }
 
   const opened = await deps.evaluate(`
@@ -1037,12 +1111,7 @@ export async function openScript({ name }, deps = REALI) {
   // apre ci si ferma qui, perche' una bozza in sospeso non si vedrebbe.
   const { identita: before, modifiche } = await richiediEditor(deps, { stato: true });
 
-  const su = before ? ` su "${before.name}"` : '';
-  const rifiuta = (stato) => {
-    throw new Error(stato === true
-      ? `L'editor ha modifiche non salvate${su}. Salvale o scartale prima di aprire uno script.`
-      : `Non so se l'editor ha modifiche non salvate${su}: non apro "${script.name}". Controlla l'editor in TradingView e riprova.`);
-  };
+  const rifiuta = (stato) => { throw new Error(motivoRifiuto(stato, before)); };
   if (modifiche === true) rifiuta(true);
 
   const esito = async (after, source, extra = {}) => {
@@ -1080,7 +1149,7 @@ export async function openScript({ name }, deps = REALI) {
 
   // Le modifiche si ricontrollano nella stessa valutazione che apre: fra le due non passa nulla.
   const r = await trovaServizio(deps.evaluate, 'pine.editor-api', `
-    var modifiche = ${FIND_DIRTY};
+    var modifiche = ${FIND_MODIFICHE};
     if (modifiche !== false) return { rifiuto: true, modifiche: modifiche };
     ${chiamaOpen({ scriptInfo: { script: { scriptIdPart: script.id, version: String(script.version) } }, openSourceId: 'study_menu' })}
   `);

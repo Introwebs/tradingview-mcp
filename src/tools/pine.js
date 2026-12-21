@@ -3,7 +3,7 @@ import { jsonResult } from './_format.js';
 import * as core from '../core/pine.js';
 
 export function registerPineTools(server) {
-  server.tool('pine_identity', 'Which saved script the editor currently points at (script_id, name, version) and whether it has unsaved changes. identity=null means a brand-new unsaved script — a save in that state creates and cannot overwrite anything. Call this before any write to know where the write will land.', {}, async () => {
+  server.tool('pine_identity', 'Which saved script the editor currently points at (script_id, name, version) and whether it has unsaved changes (an untouched new script counts as none). identity=null means a brand-new unsaved script — a save in that state creates and cannot overwrite anything. Call this before any write to know where the write will land.', {}, async () => {
     try { return jsonResult(await core.getIdentity()); }
     catch (err) { return jsonResult({ success: false, error: err.message }, true); }
   });
