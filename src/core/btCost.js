@@ -3,6 +3,8 @@
  * Niente I/O qui: tutto cio' che si puo' testare senza TradingView sta in questo file.
  */
 
+import { classifyInputs } from './btInputs.js';
+
 const SYSTEM_IDS = new Set(['text', 'pineId', 'pineVersion', 'pineFeatures']);
 const HOMONYM_RE = /^(.*) \((in_\d+)\)$/;
 
@@ -110,9 +112,66 @@ export function resolveInputKeys(info, inputs) {
   const ignored = [];
   const skippedNull = [];
   const skippedColor = [];
-  for (const [key, raw] of Object.entries(inputs || {})) {
+  const entries = Object.entries(inputs || {}).filter(([key]) => !SYSTEM_IDS.has(key));
+  for (const key of Object.keys(inputs || {})) if (SYSTEM_IDS.has(key)) ignored.push(key);
+
+  // ⛔ SI ABBINA PER NOME E TIPO, MAI PER POSIZIONE ⛔
+  // Una versione nuova della strategia aggiunge input di logica e sposta in avanti tutte le
+  // Proprieta': scrivere per id metteva "USD" su un input numerico e lo studio andava in
+  // "Can't parse pine" (#1855, 2026-12-21). L'archivio ha nome e tipo di ogni voce: si usano.
+  // Voci con lo stesso nome e tipo (omonimi) si abbinano per posizione RELATIVA fra loro.
+  const conNome = (raw) => raw && typeof raw === 'object' && typeof raw.name === 'string' && raw.name.trim() !== '';
+  const chiave = (name, type) => `${String(name).trim()}\u0000${type ?? ''}`;
+  const num = (id) => Number(String(id).replace(/\D/g, '')) || 0;
+  const viviPerNomeTipo = new Map();
+  for (const i of items) {
+    if (SYSTEM_IDS.has(i.id)) continue;
+    const k = chiave(i.name || '', i.type);
+    if (!viviPerNomeTipo.has(k)) viviPerNomeTipo.set(k, []);
+    viviPerNomeTipo.get(k).push(i);
+  }
+  const archiviatiPerNomeTipo = new Map();
+  for (const [key, raw] of entries) {
+    if (!conNome(raw)) continue;
+    // Un tipo assente nell'archivio non e' un tipo diverso: si abbina per nome da solo.
+    const k = chiave(raw.name, raw.type);
+    if (!archiviatiPerNomeTipo.has(k)) archiviatiPerNomeTipo.set(k, []);
+    archiviatiPerNomeTipo.get(k).push(key);
+  }
+  for (const keys of archiviatiPerNomeTipo.values()) keys.sort((a, b) => num(a) - num(b));
+
+  const trovaPerNome = (key, raw) => {
+    const tipo = raw.type ?? null;
+    const nome = String(raw.name).trim();
+    let vivi;
+    let fratelli;
+    if (tipo === null) {
+      // Senza tipo si accetta qualunque tipo, ma solo se i vivi con quel nome sono univoci.
+      vivi = items.filter((i) => !SYSTEM_IDS.has(i.id) && String(i.name || '').trim() === nome);
+      fratelli = entries.filter(([, r]) => conNome(r) && String(r.name).trim() === nome && (r.type ?? null) === null).map(([k]) => k).sort((a, b) => num(a) - num(b));
+    } else {
+      vivi = viviPerNomeTipo.get(chiave(nome, tipo)) || [];
+      fratelli = archiviatiPerNomeTipo.get(chiave(nome, tipo)) || [];
+    }
+    if (!vivi.length) return null;
+    if (fratelli.length > 1) return vivi[fratelli.indexOf(key)] || null;
+    return vivi.find((i) => i.id === key) || vivi[0];
+  };
+
+  const trovati = new Map(); // chiave d'archivio -> input vivo
+  for (const [key, raw] of entries) {
     const value = raw && typeof raw === 'object' && 'value' in raw ? raw.value : raw;
-    if (SYSTEM_IDS.has(key)) { ignored.push(key); continue; }
+    let item = null;
+    if (conNome(raw)) item = trovaPerNome(key, raw);
+    else if (raw && typeof raw === 'object' && 'value' in raw) {
+      // Voce incartata senza nome: stesso id solo se il tipo coincide (o non e' dichiarato).
+      const it = byId.get(key);
+      item = it && (raw.type == null || raw.type === it.type) ? it : null;
+    } else {
+      const homonym = HOMONYM_RE.exec(key);
+      item = byId.get(key) || (homonym && byId.get(homonym[2])) || byName.get(String(key).trim()) || null;
+    }
+    if (item) trovati.set(key, item);
     // ⛔ UN NULL NON SI SCRIVE MAI ⛔
     // `null` vuol dire "non misurato", non "mettilo a niente". Su un input `resolution` scrivere
     // null ROMPE lo studio: TradingView dice "Can't parse pine" e da quel momento non produce piu'
@@ -120,8 +179,6 @@ export function resolveInputKeys(info, inputs) {
     // nella sessione 66. Il caso wrapped (`{value: null}` dell'archivio) era gia' saltato; quello
     // nudo del dizionario per nome no, ed e' esattamente quello che e' arrivato al chart.
     if (value === null || value === undefined) { skippedNull.push(key); continue; }
-    const homonym = HOMONYM_RE.exec(key);
-    const item = byId.get(key) || (homonym && byId.get(homonym[2])) || byName.get(String(key).trim());
     if (!item) { unresolved.push(key); continue; }
     // ⛔ UN COLORE NON SI RISCRIVE MAI ⛔
     // getInputValues() li esporta come numeri impacchettati (0xAABBGGRR), l'input li vuole come
@@ -132,7 +189,18 @@ export function resolveInputKeys(info, inputs) {
     if (item.type === 'color') { skippedColor.push(key); continue; }
     resolved[item.id] = value;
   }
-  return { resolved, unresolved, ignored, skippedNull, skippedColor };
+
+  // Input di LOGICA vivi che l'archivio non conosce (versione piu' nuova). Si decide sulla
+  // PRESENZA nell'archivio, non sul valore: null o colore contano come presenti. Solo se ogni voce
+  // ha il nome: senza, "assente" non e' dimostrabile. Le Proprieta' nuove di TradingView non contano.
+  let extraLogic = [];
+  if (entries.length && entries.every(([, raw]) => conNome(raw))) {
+    const presenti = new Set([...trovati.values()].map((i) => i.id));
+    extraLogic = classifyInputs(items).logic
+      .filter((i) => i.type !== 'color' && !presenti.has(i.id))
+      .map((i) => String(i.name || i.id));
+  }
+  return { resolved, unresolved, ignored, skippedNull, skippedColor, extraLogic };
 }
 
 /**

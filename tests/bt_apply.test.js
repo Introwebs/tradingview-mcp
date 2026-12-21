@@ -240,7 +240,7 @@ test('fallimento di contesto dopo aver toccato il chart → applied_so_far con i
 });
 
 test('applied_inputs: la Proprieta saltata si riporta per nome, non per id', async () => {
-  const bt = { ...BT, applied_inputs: { in_0: { name: 'Risk/Reward', value: 3, type: 'float', block: 'logic' }, in_99: { name: 'Use Bar Magnifier', value: false, type: 'bool', block: 'property' } } };
+  const bt = { ...BT, applied_inputs: { in_0: { name: 'Risk/Reward', value: 3, type: 'float', block: 'logic' }, in_1: { name: 'TF:', value: null, type: 'resolution', block: 'logic' }, in_99: { name: 'Use Bar Magnifier', value: false, type: 'bool', block: 'property' } } };
   const { deps } = makeDeps({ bt });
   const out = await applyBacktest({ backtest_id: 1056 }, deps);
   assert.equal(out.ok, true);
@@ -338,6 +338,7 @@ test('gli input colore del backtest non si scrivono mai sul chart', async () => 
     ...BT,
     applied_inputs: {
       in_0: { value: 2, type: 'float', block: 'logic', name: 'Risk/Reward' },
+      in_1: { value: null, type: 'resolution', block: 'logic', name: 'TF:' },
       in_9: { value: 4285267791, type: 'color', block: 'logic', name: 'VWAP con prezzo sopra' },
     },
   };
@@ -474,4 +475,47 @@ test('esteso: TradingView rifiuta la richiesta → ok:false con deep_backtest_er
   assert.equal(out.error.kind, 'deep_backtest_error');
   assert.match(out.error.detail, /not_allowed/);
   assert.equal(out.applied_so_far.inputs_set, true);
+});
+
+test('bt_apply con input nuovi sulla strategia viva → version_mismatch senza toccare il grafico', async () => {
+  const bt = {
+    ...BT,
+    applied_inputs: {
+      in_0: { name: 'Risk/Reward', type: 'float', value: 3, block: 'logic' },
+      in_40: { name: 'Initial Capital', type: 'float', value: 50000, block: 'property' },
+    },
+  };
+  const m = makeDeps({ bt });
+  const conNuovo = [
+    { id: 'in_0', name: 'Risk/Reward', type: 'float', group: 'Ingressi' },
+    { id: 'in_1', name: 'Sposta lo stop a breakeven', type: 'bool', group: 'Ingressi' },
+    { id: 'in_42', name: 'Initial Capital', type: 'float', group: null },
+  ];
+  m.deps.readInputsInfo = async () => conNuovo;
+  const out = await applyBacktest({ backtest_id: 1056 }, m.deps);
+  assert.equal(out.ok, false);
+  assert.equal(out.error.kind, 'version_mismatch');
+  assert.match(out.error.detail, /Sposta lo stop a breakeven/);
+  assert.equal(m.seen.setInputs.length, 0);
+  assert.equal(m.chart.symbol, 'EURUSD');
+});
+
+test('deep_backtest_error con Can\'t parse pine → il rimedio e togliere e rimettere la strategia', async () => {
+  const tv = creaTesterFinto({ periodo: P4E, inputs: { in_0: 2, in_40: 10000 }, durataMs: 3000 });
+  const bt = btEsteso(tv, 1);
+  const { deps } = depsEsteso(tv, bt);
+  tv.rifiuta("Can't parse pine");
+  const out = await applyBacktest({ backtest_id: 263 }, deps);
+  assert.equal(out.error.kind, 'deep_backtest_error');
+  assert.match(out.error.detail, /togli la strategia dal grafico/i);
+  assert.doesNotMatch(out.error.detail, /Riavvia TradingView/);
+});
+
+test('deep_backtest_error con altro testo → rimedio invariato (riavvia TradingView)', async () => {
+  const tv = creaTesterFinto({ periodo: P4E, inputs: { in_0: 2, in_40: 10000 }, durataMs: 3000 });
+  const bt = btEsteso(tv, 1);
+  const { deps } = depsEsteso(tv, bt);
+  tv.rifiuta('not_allowed');
+  const out = await applyBacktest({ backtest_id: 263 }, deps);
+  assert.match(out.error.detail, /Riavvia TradingView/);
 });

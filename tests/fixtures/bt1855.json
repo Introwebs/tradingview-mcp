@@ -1,0 +1,1266 @@
+{
+ "applied_inputs": {
+  "in_0": {
+   "name": "Finestra sessione",
+   "type": "session",
+   "block": "logic",
+   "value": "1530-2200"
+  },
+  "in_1": {
+   "name": "Fuso orario della finestra",
+   "type": "text",
+   "block": "logic",
+   "value": "Europe/Rome"
+  },
+  "in_2": {
+   "name": "Timeframe di calcolo",
+   "type": "resolution",
+   "block": "logic",
+   "value": "15"
+  },
+  "in_3": {
+   "name": "Sorgente prezzo",
+   "type": "text",
+   "block": "logic",
+   "value": "hlc3"
+  },
+  "in_4": {
+   "name": "Anti-repainting (ultima barra 15m chiusa)",
+   "type": "bool",
+   "block": "logic",
+   "value": true
+  },
+  "in_5": {
+   "name": "Mostra bande di deviazione standard",
+   "type": "bool",
+   "block": "logic",
+   "value": false
+  },
+  "in_6": {
+   "name": "Moltiplicatore banda 1",
+   "type": "float",
+   "block": "logic",
+   "value": 1
+  },
+  "in_7": {
+   "name": "Moltiplicatore banda 2",
+   "type": "float",
+   "block": "logic",
+   "value": 2
+  },
+  "in_8": {
+   "name": "Rileva il trend su M15 (rialzista e ribassista)",
+   "type": "bool",
+   "block": "logic",
+   "value": true
+  },
+  "in_9": {
+   "name": "Pendenza VWAP: barre 15m di confronto",
+   "type": "integer",
+   "block": "logic",
+   "value": 1
+  },
+  "in_10": {
+   "name": "Variazione prezzo: barre 15m di confronto",
+   "type": "integer",
+   "block": "logic",
+   "value": 4
+  },
+  "in_11": {
+   "name": "Variazione minima richiesta (%)",
+   "type": "float",
+   "block": "logic",
+   "value": 0.1
+  },
+  "in_12": {
+   "name": "Sfondo quando il trend e attivo",
+   "type": "bool",
+   "block": "logic",
+   "value": true
+  },
+  "in_13": {
+   "name": "Colore trend rialzista",
+   "type": "color",
+   "block": "logic",
+   "value": 4286683400
+  },
+  "in_14": {
+   "name": "Colore trend ribassista",
+   "type": "color",
+   "block": "logic",
+   "value": 4282726130
+  },
+  "in_15": {
+   "name": "Freccia all'inizio del trend",
+   "type": "bool",
+   "block": "logic",
+   "value": true
+  },
+  "in_16": {
+   "name": "Pannello di stato delle condizioni",
+   "type": "bool",
+   "block": "logic",
+   "value": true
+  },
+  "in_17": {
+   "name": "Posizione pannello",
+   "type": "text",
+   "block": "logic",
+   "value": "top_right"
+  },
+  "in_18": {
+   "name": "Conferma di ingresso su candele M5",
+   "type": "bool",
+   "block": "logic",
+   "value": true
+  },
+  "in_19": {
+   "name": "Timeframe delle candele di conferma",
+   "type": "resolution",
+   "block": "logic",
+   "value": "5"
+  },
+  "in_20": {
+   "name": "Candele marcate a ogni ritracciamento",
+   "type": "integer",
+   "block": "logic",
+   "value": 1
+  },
+  "in_21": {
+   "name": "Una sola conferma per ogni trend (la PRIMA candela del color",
+   "type": "bool",
+   "block": "logic",
+   "value": true
+  },
+  "in_22": {
+   "name": "Pallino conferma LONG (candela ribassista)",
+   "type": "color",
+   "block": "logic",
+   "value": 4286683400
+  },
+  "in_23": {
+   "name": "Pallino conferma SHORT (candela rialzista)",
+   "type": "color",
+   "block": "logic",
+   "value": 4282726130
+  },
+  "in_24": {
+   "name": "Limita la conferma a una finestra oraria",
+   "type": "bool",
+   "block": "logic",
+   "value": true
+  },
+  "in_25": {
+   "name": "Finestra oraria della conferma",
+   "type": "session",
+   "block": "logic",
+   "value": "1630-2200"
+  },
+  "in_26": {
+   "name": "Conferma VWAP: scarta le candele che attraversano la media",
+   "type": "bool",
+   "block": "logic",
+   "value": true
+  },
+  "in_27": {
+   "name": "Cosa non deve attraversare la VWAP",
+   "type": "text",
+   "block": "logic",
+   "value": "Corpo"
+  },
+  "in_28": {
+   "name": "Colore dinamico: verde sopra / rosso sotto",
+   "type": "bool",
+   "block": "logic",
+   "value": true
+  },
+  "in_29": {
+   "name": "Prezzo SOPRA la VWAP",
+   "type": "color",
+   "block": "logic",
+   "value": 4286683400
+  },
+  "in_30": {
+   "name": "Prezzo SOTTO la VWAP",
+   "type": "color",
+   "block": "logic",
+   "value": 4282726130
+  },
+  "in_31": {
+   "name": "Colore fisso (dinamico OFF)",
+   "type": "color",
+   "block": "logic",
+   "value": 4294926889
+  },
+  "in_32": {
+   "name": "Colore bande",
+   "type": "color",
+   "block": "logic",
+   "value": 4287003512
+  },
+  "in_33": {
+   "name": "Evidenzia la sessione",
+   "type": "bool",
+   "block": "logic",
+   "value": true
+  },
+  "in_34": {
+   "name": "Sfondo sessione",
+   "type": "color",
+   "block": "logic",
+   "value": 268395049
+  },
+  "in_35": {
+   "name": "Etichetta con il valore",
+   "type": "bool",
+   "block": "logic",
+   "value": true
+  },
+  "in_36": {
+   "name": "Abilita le operazioni LONG",
+   "type": "bool",
+   "block": "logic",
+   "value": true
+  },
+  "in_37": {
+   "name": "Abilita le operazioni SHORT",
+   "type": "bool",
+   "block": "logic",
+   "value": true
+  },
+  "in_38": {
+   "name": "Rischio per operazione (% del capitale)",
+   "type": "float",
+   "block": "logic",
+   "value": 0.5
+  },
+  "in_39": {
+   "name": "Base di calcolo del rischio",
+   "type": "text",
+   "block": "logic",
+   "value": "Capitale corrente"
+  },
+  "in_40": {
+   "name": "Stop loss (punti)",
+   "type": "float",
+   "block": "logic",
+   "value": 40
+  },
+  "in_41": {
+   "name": "Take profit LONG (punti)",
+   "type": "float",
+   "block": "logic",
+   "value": 120
+  },
+  "in_42": {
+   "name": "Take profit SHORT (punti)",
+   "type": "float",
+   "block": "logic",
+   "value": 120
+  },
+  "in_43": {
+   "name": "Arrotonda la size a multipli di",
+   "type": "float",
+   "block": "logic",
+   "value": 0
+  },
+  "in_44": {
+   "name": "Chiudi le posizioni a fine sessione",
+   "type": "bool",
+   "block": "logic",
+   "value": false
+  },
+  "in_45": {
+   "name": "Disegna stop e target della posizione aperta",
+   "type": "bool",
+   "block": "logic",
+   "value": true
+  },
+  "in_46": {
+   "name": "Applica le regole operative giornaliere",
+   "type": "bool",
+   "block": "logic",
+   "value": true
+  },
+  "in_47": {
+   "name": "Massimo operazioni al giorno",
+   "type": "integer",
+   "block": "logic",
+   "value": 0
+  },
+  "in_48": {
+   "name": "Massimo operazioni in perdita al giorno",
+   "type": "integer",
+   "block": "logic",
+   "value": 2
+  },
+  "in_49": {
+   "name": "Nessun nuovo ingresso dopo le (HHMM)",
+   "type": "integer",
+   "block": "logic",
+   "value": 2230
+  },
+  "in_50": {
+   "name": "Chiusura forzata di tutte le posizioni alle (HHMM)",
+   "type": "integer",
+   "block": "logic",
+   "value": 2255
+  },
+  "in_51": {
+   "name": "Blackout ingressi: dalle (HHMM)",
+   "type": "integer",
+   "block": "logic",
+   "value": 1530
+  },
+  "in_52": {
+   "name": "Blackout ingressi: fino alle (HHMM)",
+   "type": "integer",
+   "block": "logic",
+   "value": 1630
+  },
+  "in_54": {
+   "name": "Base Currency",
+   "type": "text",
+   "block": "property",
+   "value": "USD"
+  },
+  "in_55": {
+   "name": "Initial Capital",
+   "type": "float",
+   "block": "property",
+   "value": 100000
+  },
+  "in_56": {
+   "name": "Default entry/order Qty Type",
+   "type": "text",
+   "block": "property",
+   "value": "fixed"
+  },
+  "in_57": {
+   "name": "Default entry/order Qty Value",
+   "type": "float",
+   "block": "property",
+   "value": 1
+  },
+  "in_58": {
+   "name": "pyramiding",
+   "type": "integer",
+   "block": "property",
+   "value": 0
+  },
+  "in_59": {
+   "name": "Process orders on bar Close",
+   "type": "bool",
+   "block": "property",
+   "value": true
+  },
+  "in_60": {
+   "name": "Margin Long",
+   "type": "float",
+   "block": "property",
+   "value": 1
+  },
+  "in_61": {
+   "name": "Margin Short",
+   "type": "float",
+   "block": "property",
+   "value": 1
+  },
+  "in_62": {
+   "name": "Calculate Strategy on Order's Fill(s)",
+   "type": "bool",
+   "block": "property",
+   "value": false
+  },
+  "in_63": {
+   "name": "Calculate Strategy on every Tick(s)",
+   "type": "bool",
+   "block": "property",
+   "value": false
+  },
+  "in_64": {
+   "name": "Backtesting Limit Order(s) fill assumption",
+   "type": "integer",
+   "block": "property",
+   "value": 0
+  },
+  "in_65": {
+   "name": "Backtesting slippage for market orders",
+   "type": "integer",
+   "block": "property",
+   "value": 0
+  },
+  "in_66": {
+   "name": "Commission Type",
+   "type": "text",
+   "block": "property",
+   "value": "percent"
+  },
+  "in_67": {
+   "name": "Commission Value",
+   "type": "float",
+   "block": "property",
+   "value": 0
+  },
+  "in_68": {
+   "name": "Close entries rule",
+   "type": "text",
+   "block": "property",
+   "value": "FIFO"
+  },
+  "in_69": {
+   "name": "Risk free rate",
+   "type": "float",
+   "block": "property",
+   "value": 2
+  },
+  "in_70": {
+   "name": "Use Bar Magnifier",
+   "type": "bool",
+   "block": "property",
+   "value": false
+  },
+  "in_71": {
+   "name": "Fill orders using standard OHLC",
+   "type": "bool",
+   "block": "property",
+   "value": false
+  },
+  "in_72": {
+   "name": "Run mode: 'backtest', 'alert' or something else",
+   "type": "text",
+   "block": "property",
+   "value": "BACKTEST"
+  },
+  "in_73": {
+   "name": "Alert message template for run mode 'alert'",
+   "type": "text",
+   "block": "property",
+   "value": ""
+  },
+  "in_74": {
+   "name": "Alert type for run mode 'alert'",
+   "type": "text",
+   "block": "property",
+   "value": "order_fills"
+  },
+  "in_75": {
+   "name": "exclude_from_report",
+   "type": "text",
+   "block": "property",
+   "value": ""
+  },
+  "in_76": {
+   "name": "trim_orders",
+   "type": "bool",
+   "block": "property",
+   "value": true
+  },
+  "in_77": {
+   "name": "calc_range",
+   "type": "text",
+   "block": "property",
+   "value": ""
+  },
+  "in_78": {
+   "name": "Calculate Strategy on every History Tick",
+   "type": "bool",
+   "block": "property",
+   "value": false
+  }
+ },
+ "info160": [
+  {
+   "id": "in_0",
+   "name": "Finestra sessione",
+   "type": "session"
+  },
+  {
+   "id": "in_1",
+   "name": "Fuso orario della finestra",
+   "type": "text"
+  },
+  {
+   "id": "in_2",
+   "name": "Timeframe di calcolo",
+   "type": "resolution"
+  },
+  {
+   "id": "in_3",
+   "name": "Sorgente prezzo",
+   "type": "text"
+  },
+  {
+   "id": "in_4",
+   "name": "Anti-repainting (ultima barra 15m chiusa)",
+   "type": "bool"
+  },
+  {
+   "id": "in_5",
+   "name": "Mostra bande di deviazione standard",
+   "type": "bool"
+  },
+  {
+   "id": "in_6",
+   "name": "Moltiplicatore banda 1",
+   "type": "float"
+  },
+  {
+   "id": "in_7",
+   "name": "Moltiplicatore banda 2",
+   "type": "float"
+  },
+  {
+   "id": "in_8",
+   "name": "Rileva il trend su M15 (rialzista e ribassista)",
+   "type": "bool"
+  },
+  {
+   "id": "in_9",
+   "name": "Pendenza VWAP: barre 15m di confronto",
+   "type": "integer"
+  },
+  {
+   "id": "in_10",
+   "name": "Variazione prezzo: barre 15m di confronto",
+   "type": "integer"
+  },
+  {
+   "id": "in_11",
+   "name": "Variazione minima richiesta (%)",
+   "type": "float"
+  },
+  {
+   "id": "in_12",
+   "name": "Sfondo quando il trend e attivo",
+   "type": "bool"
+  },
+  {
+   "id": "in_13",
+   "name": "Colore trend rialzista",
+   "type": "color"
+  },
+  {
+   "id": "in_14",
+   "name": "Colore trend ribassista",
+   "type": "color"
+  },
+  {
+   "id": "in_15",
+   "name": "Freccia all'inizio del trend",
+   "type": "bool"
+  },
+  {
+   "id": "in_16",
+   "name": "Pannello di stato delle condizioni",
+   "type": "bool"
+  },
+  {
+   "id": "in_17",
+   "name": "Posizione pannello",
+   "type": "text"
+  },
+  {
+   "id": "in_18",
+   "name": "Conferma di ingresso su candele M5",
+   "type": "bool"
+  },
+  {
+   "id": "in_19",
+   "name": "Timeframe delle candele di conferma",
+   "type": "resolution"
+  },
+  {
+   "id": "in_20",
+   "name": "Candele marcate a ogni ritracciamento",
+   "type": "integer"
+  },
+  {
+   "id": "in_21",
+   "name": "Una sola conferma per ogni trend (la PRIMA candela del color",
+   "type": "bool"
+  },
+  {
+   "id": "in_22",
+   "name": "Pallino conferma LONG (candela ribassista)",
+   "type": "color"
+  },
+  {
+   "id": "in_23",
+   "name": "Pallino conferma SHORT (candela rialzista)",
+   "type": "color"
+  },
+  {
+   "id": "in_24",
+   "name": "Limita la conferma a una finestra oraria",
+   "type": "bool"
+  },
+  {
+   "id": "in_25",
+   "name": "Finestra oraria della conferma",
+   "type": "session"
+  },
+  {
+   "id": "in_26",
+   "name": "Conferma VWAP: scarta le candele che attraversano la media",
+   "type": "bool"
+  },
+  {
+   "id": "in_27",
+   "name": "Cosa non deve attraversare la VWAP",
+   "type": "text"
+  },
+  {
+   "id": "in_28",
+   "name": "Colore dinamico: verde sopra / rosso sotto",
+   "type": "bool"
+  },
+  {
+   "id": "in_29",
+   "name": "Prezzo SOPRA la VWAP",
+   "type": "color"
+  },
+  {
+   "id": "in_30",
+   "name": "Prezzo SOTTO la VWAP",
+   "type": "color"
+  },
+  {
+   "id": "in_31",
+   "name": "Colore fisso (dinamico OFF)",
+   "type": "color"
+  },
+  {
+   "id": "in_32",
+   "name": "Colore bande",
+   "type": "color"
+  },
+  {
+   "id": "in_33",
+   "name": "Evidenzia la sessione",
+   "type": "bool"
+  },
+  {
+   "id": "in_34",
+   "name": "Sfondo sessione",
+   "type": "color"
+  },
+  {
+   "id": "in_35",
+   "name": "Etichetta con il valore",
+   "type": "bool"
+  },
+  {
+   "id": "in_36",
+   "name": "Abilita le operazioni LONG",
+   "type": "bool"
+  },
+  {
+   "id": "in_37",
+   "name": "Abilita le operazioni SHORT",
+   "type": "bool"
+  },
+  {
+   "id": "in_38",
+   "name": "Rischio per operazione (% del capitale)",
+   "type": "float"
+  },
+  {
+   "id": "in_39",
+   "name": "Base di calcolo del rischio",
+   "type": "text"
+  },
+  {
+   "id": "in_40",
+   "name": "Stop loss (punti)",
+   "type": "float"
+  },
+  {
+   "id": "in_41",
+   "name": "Take profit LONG (punti)",
+   "type": "float"
+  },
+  {
+   "id": "in_42",
+   "name": "Take profit SHORT (punti)",
+   "type": "float"
+  },
+  {
+   "id": "in_43",
+   "name": "Arrotonda la size a multipli di",
+   "type": "float"
+  },
+  {
+   "id": "in_44",
+   "name": "Chiudi le posizioni a fine sessione",
+   "type": "bool"
+  },
+  {
+   "id": "in_45",
+   "name": "Disegna stop e target della posizione aperta",
+   "type": "bool"
+  },
+  {
+   "id": "in_46",
+   "name": "Applica le regole operative giornaliere",
+   "type": "bool"
+  },
+  {
+   "id": "in_47",
+   "name": "Massimo operazioni al giorno",
+   "type": "integer"
+  },
+  {
+   "id": "in_48",
+   "name": "Massimo operazioni in perdita al giorno",
+   "type": "integer"
+  },
+  {
+   "id": "in_49",
+   "name": "Nessun nuovo ingresso dopo le (HHMM)",
+   "type": "integer"
+  },
+  {
+   "id": "in_50",
+   "name": "Chiusura forzata di tutte le posizioni alle (HHMM)",
+   "type": "integer"
+  },
+  {
+   "id": "in_51",
+   "name": "Blackout ingressi: dalle (HHMM)",
+   "type": "integer"
+  },
+  {
+   "id": "in_52",
+   "name": "Blackout ingressi: fino alle (HHMM)",
+   "type": "integer"
+  },
+  {
+   "id": "in_54",
+   "name": "Base Currency",
+   "type": "text"
+  },
+  {
+   "id": "in_55",
+   "name": "Initial Capital",
+   "type": "float"
+  },
+  {
+   "id": "in_56",
+   "name": "Default entry/order Qty Type",
+   "type": "text"
+  },
+  {
+   "id": "in_57",
+   "name": "Default entry/order Qty Value",
+   "type": "float"
+  },
+  {
+   "id": "in_58",
+   "name": "pyramiding",
+   "type": "integer"
+  },
+  {
+   "id": "in_59",
+   "name": "Process orders on bar Close",
+   "type": "bool"
+  },
+  {
+   "id": "in_60",
+   "name": "Margin Long",
+   "type": "float"
+  },
+  {
+   "id": "in_61",
+   "name": "Margin Short",
+   "type": "float"
+  },
+  {
+   "id": "in_62",
+   "name": "Calculate Strategy on Order's Fill(s)",
+   "type": "bool"
+  },
+  {
+   "id": "in_63",
+   "name": "Calculate Strategy on every Tick(s)",
+   "type": "bool"
+  },
+  {
+   "id": "in_64",
+   "name": "Backtesting Limit Order(s) fill assumption",
+   "type": "integer"
+  },
+  {
+   "id": "in_65",
+   "name": "Backtesting slippage for market orders",
+   "type": "integer"
+  },
+  {
+   "id": "in_66",
+   "name": "Commission Type",
+   "type": "text"
+  },
+  {
+   "id": "in_67",
+   "name": "Commission Value",
+   "type": "float"
+  },
+  {
+   "id": "in_68",
+   "name": "Close entries rule",
+   "type": "text"
+  },
+  {
+   "id": "in_69",
+   "name": "Risk free rate",
+   "type": "float"
+  },
+  {
+   "id": "in_70",
+   "name": "Use Bar Magnifier",
+   "type": "bool"
+  },
+  {
+   "id": "in_71",
+   "name": "Fill orders using standard OHLC",
+   "type": "bool"
+  },
+  {
+   "id": "in_72",
+   "name": "Run mode: 'backtest', 'alert' or something else",
+   "type": "text"
+  },
+  {
+   "id": "in_73",
+   "name": "Alert message template for run mode 'alert'",
+   "type": "text"
+  },
+  {
+   "id": "in_74",
+   "name": "Alert type for run mode 'alert'",
+   "type": "text"
+  },
+  {
+   "id": "in_75",
+   "name": "exclude_from_report",
+   "type": "text"
+  },
+  {
+   "id": "in_76",
+   "name": "trim_orders",
+   "type": "bool"
+  },
+  {
+   "id": "in_77",
+   "name": "calc_range",
+   "type": "text"
+  },
+  {
+   "id": "in_78",
+   "name": "Calculate Strategy on every History Tick",
+   "type": "bool"
+  }
+ ],
+ "info170": [
+  {
+   "id": "in_0",
+   "name": "Finestra sessione",
+   "type": "session"
+  },
+  {
+   "id": "in_1",
+   "name": "Fuso orario della finestra",
+   "type": "text"
+  },
+  {
+   "id": "in_2",
+   "name": "Timeframe di calcolo",
+   "type": "resolution"
+  },
+  {
+   "id": "in_3",
+   "name": "Sorgente prezzo",
+   "type": "text"
+  },
+  {
+   "id": "in_4",
+   "name": "Anti-repainting (ultima barra 15m chiusa)",
+   "type": "bool"
+  },
+  {
+   "id": "in_5",
+   "name": "Mostra bande di deviazione standard",
+   "type": "bool"
+  },
+  {
+   "id": "in_6",
+   "name": "Moltiplicatore banda 1",
+   "type": "float"
+  },
+  {
+   "id": "in_7",
+   "name": "Moltiplicatore banda 2",
+   "type": "float"
+  },
+  {
+   "id": "in_8",
+   "name": "Rileva il trend su M15 (rialzista e ribassista)",
+   "type": "bool"
+  },
+  {
+   "id": "in_9",
+   "name": "Pendenza VWAP: barre 15m di confronto",
+   "type": "integer"
+  },
+  {
+   "id": "in_10",
+   "name": "Variazione prezzo: barre 15m di confronto",
+   "type": "integer"
+  },
+  {
+   "id": "in_11",
+   "name": "Variazione minima richiesta (%)",
+   "type": "float"
+  },
+  {
+   "id": "in_12",
+   "name": "Sfondo quando il trend e attivo",
+   "type": "bool"
+  },
+  {
+   "id": "in_13",
+   "name": "Colore trend rialzista",
+   "type": "color"
+  },
+  {
+   "id": "in_14",
+   "name": "Colore trend ribassista",
+   "type": "color"
+  },
+  {
+   "id": "in_15",
+   "name": "Freccia all'inizio del trend",
+   "type": "bool"
+  },
+  {
+   "id": "in_16",
+   "name": "Pannello di stato delle condizioni",
+   "type": "bool"
+  },
+  {
+   "id": "in_17",
+   "name": "Posizione pannello",
+   "type": "text"
+  },
+  {
+   "id": "in_18",
+   "name": "Conferma di ingresso su candele M5",
+   "type": "bool"
+  },
+  {
+   "id": "in_19",
+   "name": "Timeframe delle candele di conferma",
+   "type": "resolution"
+  },
+  {
+   "id": "in_20",
+   "name": "Candele marcate a ogni ritracciamento",
+   "type": "integer"
+  },
+  {
+   "id": "in_21",
+   "name": "Una sola conferma per ogni trend (la PRIMA candela del color",
+   "type": "bool"
+  },
+  {
+   "id": "in_22",
+   "name": "Pallino conferma LONG (candela ribassista)",
+   "type": "color"
+  },
+  {
+   "id": "in_23",
+   "name": "Pallino conferma SHORT (candela rialzista)",
+   "type": "color"
+  },
+  {
+   "id": "in_24",
+   "name": "Limita la conferma a una finestra oraria",
+   "type": "bool"
+  },
+  {
+   "id": "in_25",
+   "name": "Finestra oraria della conferma",
+   "type": "session"
+  },
+  {
+   "id": "in_26",
+   "name": "Conferma VWAP: scarta le candele che attraversano la media",
+   "type": "bool"
+  },
+  {
+   "id": "in_27",
+   "name": "Cosa non deve attraversare la VWAP",
+   "type": "text"
+  },
+  {
+   "id": "in_28",
+   "name": "Colore dinamico: verde sopra / rosso sotto",
+   "type": "bool"
+  },
+  {
+   "id": "in_29",
+   "name": "Prezzo SOPRA la VWAP",
+   "type": "color"
+  },
+  {
+   "id": "in_30",
+   "name": "Prezzo SOTTO la VWAP",
+   "type": "color"
+  },
+  {
+   "id": "in_31",
+   "name": "Colore fisso (dinamico OFF)",
+   "type": "color"
+  },
+  {
+   "id": "in_32",
+   "name": "Colore bande",
+   "type": "color"
+  },
+  {
+   "id": "in_33",
+   "name": "Evidenzia la sessione",
+   "type": "bool"
+  },
+  {
+   "id": "in_34",
+   "name": "Sfondo sessione",
+   "type": "color"
+  },
+  {
+   "id": "in_35",
+   "name": "Etichetta con il valore",
+   "type": "bool"
+  },
+  {
+   "id": "in_36",
+   "name": "Abilita le operazioni LONG",
+   "type": "bool"
+  },
+  {
+   "id": "in_37",
+   "name": "Abilita le operazioni SHORT",
+   "type": "bool"
+  },
+  {
+   "id": "in_38",
+   "name": "Rischio per operazione (% del capitale)",
+   "type": "float"
+  },
+  {
+   "id": "in_39",
+   "name": "Base di calcolo del rischio",
+   "type": "text"
+  },
+  {
+   "id": "in_40",
+   "name": "Stop loss (punti)",
+   "type": "float"
+  },
+  {
+   "id": "in_41",
+   "name": "Take profit LONG (punti)",
+   "type": "float"
+  },
+  {
+   "id": "in_42",
+   "name": "Take profit SHORT (punti)",
+   "type": "float"
+  },
+  {
+   "id": "in_43",
+   "name": "Arrotonda la size a multipli di",
+   "type": "float"
+  },
+  {
+   "id": "in_44",
+   "name": "Chiudi le posizioni a fine sessione",
+   "type": "bool"
+  },
+  {
+   "id": "in_45",
+   "name": "Disegna stop e target della posizione aperta",
+   "type": "bool"
+  },
+  {
+   "id": "in_46",
+   "name": "Applica le regole operative giornaliere",
+   "type": "bool"
+  },
+  {
+   "id": "in_47",
+   "name": "Massimo operazioni al giorno",
+   "type": "integer"
+  },
+  {
+   "id": "in_48",
+   "name": "Massimo operazioni in perdita al giorno",
+   "type": "integer"
+  },
+  {
+   "id": "in_49",
+   "name": "Nessun nuovo ingresso dopo le (HHMM)",
+   "type": "integer"
+  },
+  {
+   "id": "in_50",
+   "name": "Chiusura forzata di tutte le posizioni alle (HHMM)",
+   "type": "integer"
+  },
+  {
+   "id": "in_51",
+   "name": "Blackout ingressi: dalle (HHMM)",
+   "type": "integer"
+  },
+  {
+   "id": "in_52",
+   "name": "Blackout ingressi: fino alle (HHMM)",
+   "type": "integer"
+  },
+  {
+   "id": "in_53",
+   "name": "Sposta lo stop a breakeven",
+   "type": "bool"
+  },
+  {
+   "id": "in_54",
+   "name": "Breakeven: attiva a RR (multipli dello stop)",
+   "type": "float"
+  },
+  {
+   "id": "in_56",
+   "name": "Base Currency",
+   "type": "text"
+  },
+  {
+   "id": "in_57",
+   "name": "Initial Capital",
+   "type": "float"
+  },
+  {
+   "id": "in_58",
+   "name": "Default entry/order Qty Type",
+   "type": "text"
+  },
+  {
+   "id": "in_59",
+   "name": "Default entry/order Qty Value",
+   "type": "float"
+  },
+  {
+   "id": "in_60",
+   "name": "pyramiding",
+   "type": "integer"
+  },
+  {
+   "id": "in_61",
+   "name": "Process orders on bar Close",
+   "type": "bool"
+  },
+  {
+   "id": "in_62",
+   "name": "Margin Long",
+   "type": "float"
+  },
+  {
+   "id": "in_63",
+   "name": "Margin Short",
+   "type": "float"
+  },
+  {
+   "id": "in_64",
+   "name": "Calculate Strategy on Order's Fill(s)",
+   "type": "bool"
+  },
+  {
+   "id": "in_65",
+   "name": "Calculate Strategy on every Tick(s)",
+   "type": "bool"
+  },
+  {
+   "id": "in_66",
+   "name": "Backtesting Limit Order(s) fill assumption",
+   "type": "integer"
+  },
+  {
+   "id": "in_67",
+   "name": "Backtesting slippage for market orders",
+   "type": "integer"
+  },
+  {
+   "id": "in_68",
+   "name": "Commission Type",
+   "type": "text"
+  },
+  {
+   "id": "in_69",
+   "name": "Commission Value",
+   "type": "float"
+  },
+  {
+   "id": "in_70",
+   "name": "Close entries rule",
+   "type": "text"
+  },
+  {
+   "id": "in_71",
+   "name": "Risk free rate",
+   "type": "float"
+  },
+  {
+   "id": "in_72",
+   "name": "Use Bar Magnifier",
+   "type": "bool"
+  },
+  {
+   "id": "in_73",
+   "name": "Fill orders using standard OHLC",
+   "type": "bool"
+  },
+  {
+   "id": "in_74",
+   "name": "Run mode: 'backtest', 'alert' or something else",
+   "type": "text"
+  },
+  {
+   "id": "in_75",
+   "name": "Alert message template for run mode 'alert'",
+   "type": "text"
+  },
+  {
+   "id": "in_76",
+   "name": "Alert type for run mode 'alert'",
+   "type": "text"
+  },
+  {
+   "id": "in_77",
+   "name": "exclude_from_report",
+   "type": "text"
+  },
+  {
+   "id": "in_78",
+   "name": "trim_orders",
+   "type": "bool"
+  },
+  {
+   "id": "in_79",
+   "name": "calc_range",
+   "type": "text"
+  },
+  {
+   "id": "in_80",
+   "name": "Calculate Strategy on every History Tick",
+   "type": "bool"
+  }
+ ]
+}

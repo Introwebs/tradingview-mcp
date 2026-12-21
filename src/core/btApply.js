@@ -31,6 +31,7 @@ import {
 } from './backtest.js';
 import { resolveStrategyEntity, resolveInputKeys } from './btCost.js';
 import { fingerprint } from './btMetrics.js';
+import { rimedioRifiutoTv } from './btDeep.js';
 
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -60,6 +61,8 @@ function inputsDaReplicare(bt, info) {
       colors_skipped: [...rl.skippedColor, ...rp.skippedColor].map((id) => archivio[id]?.name || id),
       resolved: { ...rl.resolved, ...rp.resolved },
       unresolved: rl.unresolved,
+      // Input di logica nuovi sulla strategia viva: versione diversa (solo dal blocco logica).
+      extraLogic: rl.extraLogic,
       // Per nome, come nel ramo per nome: un id `in_K` orfano non dice niente a chi legge.
       properties_skipped: rp.unresolved.map((id) => archivio[id]?.name || id),
       inputs: Object.keys(rl.resolved).length,
@@ -72,6 +75,7 @@ function inputsDaReplicare(bt, info) {
     colors_skipped: [...logica.skippedColor, ...props.skippedColor],
     resolved: { ...logica.resolved, ...props.resolved },
     unresolved: logica.unresolved,
+    extraLogic: [],
     properties_skipped: props.unresolved,
     null_skipped: [...logica.skippedNull, ...props.skippedNull],
     inputs: Object.keys(logica.resolved).length,
@@ -138,7 +142,7 @@ export async function applyBacktest(opts, deps = {}) {
   const richiestaCorrente = () => riferimentoRichiesta({ readDeepState, sleep, now, timeoutMs: Math.max(recalc_timeout_ms, 60000) });
   const NON_SINCRONIZZABILE = { disponibile: false };
   const reportNonArrivato = (sinc) => (sinc.motivo === 'errore_tradingview'
-    ? ['deep_backtest_error', `TradingView ha rifiutato il backtest esteso ("${sinc.errore}"): il report non esiste, quindi le metriche non sono leggibili. Riavvia TradingView e rilancia.`]
+    ? ['deep_backtest_error', `TradingView ha rifiutato il backtest esteso ("${sinc.errore}"): il report non esiste, quindi le metriche non sono leggibili. ${rimedioRifiutoTv(sinc.errore)} e rilancia.`]
     : ['report_not_synced', `il report del backtest esteso non e' arrivato (${sinc.motivo}): le metriche sul pannello sono di una configurazione precedente. Controlla il tester su TradingView e rilancia.`]);
 
   const bt = await api.getBacktest(backtest_id);
@@ -154,6 +158,12 @@ export async function applyBacktest(opts, deps = {}) {
   const piano = inputsDaReplicare(bt, info);
   if (piano.unresolved.length) {
     return fail('version_mismatch', `input del backtest assenti sulla strategia viva: ${piano.unresolved.join(', ')} — versione diversa?`);
+  }
+  // ⛔ LA STRATEGIA VIVA HA INPUT CHE IL BACKTEST NON CONOSCE ⛔
+  // E' la versione piu' nuova: scrivere gli input archiviati non riprodurrebbe quel backtest e le
+  // Proprieta' scivolerebbero. Ci si ferma PRIMA di ogni tocco al grafico (anche ensureVisibleFor).
+  if (piano.extraLogic.length) {
+    return fail('version_mismatch', `la strategia sul grafico ha input che il backtest non ha: ${piano.extraLogic.join(', ')} — e' una versione piu' nuova. Rimetti sul grafico la versione del backtest e rilancia.`);
   }
 
   // ⛔ INPUT ILLEGGIBILI = STRATEGIA GIA' ROTTA ⛔

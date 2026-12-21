@@ -26,7 +26,7 @@ import {
   readPeriodReport as realReadPeriodReport,
   reportObsoleto as realReportObsoleto,
 } from './btPanel.js';
-import { readDeepState as realReadDeepState } from './btDeep.js';
+import { readDeepState as realReadDeepState, rimedioRifiutoTv } from './btDeep.js';
 import {
   readInputsInfo as realReadInputsInfo,
   readInputValues as realReadInputValues,
@@ -609,7 +609,7 @@ export async function eseguiFase(opts, deps = {}) {
               stop = {
                 kind: rifiuto ? 'deep_backtest_error' : 'report_not_synced',
                 detail: `${cosa}: non c'e' un report da misurare e nessuna prova e' stata registrata con numeri non suoi. La prova ${prova.key} resta da rifare.`
-                  + `${rifiuto ? ' Riavvia TradingView e richiama' : ' Controlla il tester su TradingView e richiama'} bt_phase con phase_id ${esito.phase_id}: riparte dalle prove mancanti.`,
+                  + `${rifiuto ? ` ${rimedioRifiutoTv(m.sinc.errore)} e richiama` : ' Controlla il tester su TradingView e richiama'} bt_phase con phase_id ${esito.phase_id}: riparte dalle prove mancanti.`,
               };
               break;
             }

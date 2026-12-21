@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   resolveCommissionIds, checkImpliedRate, checkControlRun, resolveStrategyEntity, resolveInputKeys,
 } from '../src/core/btCost.js';
@@ -191,4 +192,77 @@ test('resolveInputKeys: gli input colore si saltano, per id e per nome, e si rip
   assert.deepEqual(r.resolved, { in_0: 2 });
   assert.deepEqual(r.skippedColor, ['in_16', 'VWAP con prezzo sotto']);
   assert.deepEqual(r.unresolved, []);
+});
+
+// ---- Abbinamento per nome e tipo (2026-12-21, #1855) -------------------------------------------
+// Una versione nuova della strategia aggiunge due input di logica: tutte le Proprieta' scivolano di
+// due posti e scrivere per id corrompe lo studio ("Can't parse pine"). Dati veri catturati dal vivo.
+const bt1855 = JSON.parse(readFileSync(new URL('./fixtures/bt1855.json', import.meta.url), 'utf8'));
+
+test('Proprieta slittate di due posti: ogni valore torna al suo nome', () => {
+  const r = resolveInputKeys(bt1855.info170, bt1855.applied_inputs);
+  assert.equal(r.resolved.in_54, undefined); // Breakeven RR: mai "USD"
+  assert.equal(r.resolved.in_56, 'USD'); // Base Currency
+  assert.equal(r.resolved.in_57, 100000); // Initial Capital
+  assert.deepEqual(r.unresolved, []);
+  assert.deepEqual(r.extraLogic, ['Sposta lo stop a breakeven', 'Breakeven: attiva a RR (multipli dello stop)']);
+});
+
+test('stessa versione: ogni voce torna al proprio id e non c e logica in piu', () => {
+  const r = resolveInputKeys(bt1855.info160, bt1855.applied_inputs);
+  assert.deepEqual(r.unresolved, []);
+  assert.deepEqual(r.extraLogic, []);
+  for (const [id, e] of Object.entries(bt1855.applied_inputs)) {
+    if (e.value === null || e.type === 'color') continue;
+    assert.equal(r.resolved[id], e.value, id);
+  }
+});
+
+test('omonimi: il secondo resta il secondo', () => {
+  const info = [
+    { id: 'in_0', name: 'Altro', type: 'bool' },
+    { id: 'in_2', name: 'Length', type: 'integer' },
+    { id: 'in_3', name: 'Length', type: 'integer' },
+  ];
+  const r = resolveInputKeys(info, {
+    in_1: { name: 'Length', type: 'integer', value: 10, block: 'logic' },
+    in_2: { name: 'Length', type: 'integer', value: 20, block: 'logic' },
+  });
+  assert.deepEqual(r.resolved, { in_2: 10, in_3: 20 });
+});
+
+test('voce senza nome e tipo diverso → unresolved', () => {
+  const r = resolveInputKeys([{ id: 'in_0', name: 'A', type: 'float' }], { in_0: { value: 'USD', type: 'text' } });
+  assert.deepEqual(r.unresolved, ['in_0']);
+});
+
+test('voce con lo stesso nome ma tipo diverso → unresolved', () => {
+  const r = resolveInputKeys([{ id: 'in_0', name: 'A', type: 'float' }], { in_0: { name: 'A', type: 'text', value: 'x' } });
+  assert.deepEqual(r.unresolved, ['in_0']);
+});
+
+test('extraLogic: voce d archivio con null o colore conta come presente; le Proprieta nuove non si riportano', () => {
+  const info = [
+    { id: 'in_0', name: 'A', type: 'float' },
+    { id: 'in_1', name: 'Colore', type: 'color' },
+    { id: 'in_2', name: 'B', type: 'float' },
+    { id: 'in_3', name: 'Nuovo colore', type: 'color' },
+    { id: 'in_4', name: 'Initial Capital', type: 'float' },
+    { id: 'in_5', name: 'Risk free rate', type: 'float' },
+    { id: 'text', name: 'src', type: 'text' },
+  ];
+  const r = resolveInputKeys(info, {
+    in_0: { name: 'A', type: 'float', value: null, block: 'logic' },
+    in_1: { name: 'Colore', type: 'color', value: 123, block: 'logic' },
+  });
+  assert.deepEqual(r.extraLogic, ['B']); // B: logica; Nuovo colore: colore; Proprieta': ignorate
+  assert.deepEqual(r.skippedNull, ['in_0']);
+  assert.deepEqual(r.skippedColor, ['in_1']);
+});
+
+test('extraLogic si calcola solo se tutte le voci hanno il nome', () => {
+  const info = [{ id: 'in_0', name: 'A', type: 'float' }, { id: 'in_1', name: 'B', type: 'float' }];
+  assert.deepEqual(resolveInputKeys(info, { in_0: { value: 1 } }).extraLogic, []);
+  assert.deepEqual(resolveInputKeys(info, { A: 1 }).extraLogic, []);
+  assert.deepEqual(resolveInputKeys(info, {}).extraLogic, []);
 });

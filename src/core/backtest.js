@@ -25,7 +25,7 @@ import {
   readPeriodReport as realReadPeriodReport,
   reportObsoleto as realReportObsoleto,
 } from './btPanel.js';
-import { readDeepState as realReadDeepState } from './btDeep.js';
+import { readDeepState as realReadDeepState, rimedioRifiutoTv } from './btDeep.js';
 import {
   readInputsInfo as realReadInputsInfo,
   readInputValues as realReadInputValues,
@@ -255,7 +255,7 @@ export async function grindSession(opts, deps = {}) {
       kind: rifiuto ? 'deep_backtest_error' : 'report_not_synced',
       detail: `${cosa}: non c'e' un report da misurare e nessuna run e' stata registrata con numeri non suoi.`
         + `${inCoda ? ` La run ${run.id} e' tornata in coda.` : ` La run ${run.id} e' segnata fallita con questo motivo.`}`
-        + `${rifiuto ? ' Riavvia TradingView e rilancia' : ' Controlla il tester su TradingView e rilancia'}: il grind riparte dalle pending.`,
+        + `${rifiuto ? ` ${rimedioRifiutoTv(sinc.errore)} e rilancia` : ' Controlla il tester su TradingView e rilancia'}: il grind riparte dalle pending.`,
       run_id: run.id, label: run.label ?? null,
     };
     rows.push({ run_id: run.id, label: run.label ?? null, status: 'failed', error: `${stopped_reason.kind}: ${rifiuto ? sinc.errore : sinc.motivo}${inCoda ? ' (run rimessa in coda)' : ''}`.slice(0, 300) });

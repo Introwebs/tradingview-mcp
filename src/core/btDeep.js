@@ -278,3 +278,15 @@ export async function riferimentoRichiesta({
     await sleep(passoMs);
   }
 }
+
+/**
+ * Il rimedio da dire all'utente quando TradingView rifiuta il backtest esteso. Con "Can't parse
+ * pine" lo studio e' corrotto (di solito da un input scritto male) e riavviare TradingView non lo
+ * ripara: va tolta la strategia dal grafico e rimessa. Dopo quel guasto `readStudyStatus` risponde
+ * ancora ok, quindi il testo dell'errore e' l'unico segnale.
+ */
+export function rimedioRifiutoTv(errore) {
+  return /can'?t parse pine/i.test(String(errore ?? ''))
+    ? 'Togli la strategia dal grafico e rimettila'
+    : 'Riavvia TradingView';
+}
