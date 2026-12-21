@@ -25,7 +25,7 @@ import {
   readPeriodReport as realReadPeriodReport,
   reportObsoleto as realReportObsoleto,
 } from './btPanel.js';
-import { readDeepState as realReadDeepState, rimedioRifiutoTv } from './btDeep.js';
+import { readDeepState as realReadDeepState, riferimentoRichiesta, rimedioRifiutoTv } from './btDeep.js';
 import {
   readInputsInfo as realReadInputsInfo,
   readInputValues as realReadInputValues,
@@ -125,9 +125,15 @@ export async function grindSession(opts, deps = {}) {
   const nota = async (msg) => { if (verbose) await api.progress(command_id, msg); };
 
   if (!session_id) throw new Error('session_id è obbligatorio');
+  // Una strategia in errore puo' essere solo la versione sbagliata: si decide piu' sotto, quando si sa
+  // quale versione pretende la prima run.
+  let erroreDalNome = null;
   if (!entity_id && strategy_name) {
     const ris = resolveStrategyEntity(await getChartState(), strategy_name);
-    if (ris.error) throw new Error(`${ris.error.kind}: ${ris.error.detail}`);
+    if (ris.error) {
+      erroreDalNome = new Error(`${ris.error.kind}: ${ris.error.detail}`);
+      if (ris.error.kind !== 'strategy_in_error') throw erroreDalNome;
+    }
     entity_id = ris.entity_id;
   }
   if (!entity_id) throw new Error('entity_id è obbligatorio (prendilo da chart_get_state, o passa strategy_name)');
@@ -135,7 +141,10 @@ export async function grindSession(opts, deps = {}) {
   // La mappa id→nome→tipo si legge UNA volta: non cambia tra le run della stessa strategia (si rilegge
   // solo se si carica un'altra versione, vedi `assicuraVersione`).
   let info = await readInputsInfo(entity_id);
-  if (!info.length) throw new Error(`nessun input leggibile per entity_id=${entity_id}: la strategia è sul chart?`);
+  let stato = null;
+  try { stato = await readStudyStatus(entity_id); } catch { /* guardia, non oracolo: se lo stato non e' leggibile si prosegue */ }
+  let rotta = !!erroreDalNome || stato?.ok === false; // giudicata prima della run 1, piu' sotto
+  if (!info.length && !rotta) throw new Error(`nessun input leggibile per entity_id=${entity_id}: la strategia è sul chart?`);
 
   // Le due Proprieta' della commissione, trovate PER NOME: si usano solo per le run con
   // `cost_params`. Sulle altre run questa riga non ha effetti.
@@ -225,10 +234,12 @@ export async function grindSession(opts, deps = {}) {
   // La versione che la run pretende (`expected_version`: sola misura e varianti di costo). Si verifica
   // una volta per versione, prima di segnare la run e di qualunque input. Torna il fermo, o null.
   let versioneVista = null;
+  let inMano = null; // la run gia' presa dalla coda per sapere quale versione pretende
   let sullaVersione = {};
   const assicuraVersione = async (run) => {
     const versione = run.expected_version;
     if (!versione?.id || versione.id === versioneVista) return null;
+    const richiesta = await riferimentoRichiesta({ readDeepState, sleep, now, timeoutMs: Math.max(recalc_timeout_ms, 60000) });
     const v = await portaVersione(
       // Il grind non scrive le Proprieta': misura con quelle del grafico, che la piattaforma ha gia'
       // registrato come condizioni della misura. Un'altra versione deve portarsele dietro.
@@ -251,7 +262,14 @@ export async function grindSession(opts, deps = {}) {
     await ensureVisibleFor(entity_id);
     statoProva.prevFp = fpNotoO(null, (await readReportFor(entity_id))?.metrics);
     statoProva.snapshotCommissione = null;
+    // Il primo report da leggere deve venire da una richiesta partita DOPO il carico (btProva.js).
+    statoProva.richiestaPrimaDellaVersione = richiesta;
     return null;
+  };
+  // La run resta `pending`: non e' colpa sua, e si riprende appena la versione e' quella giusta.
+  const fermaVersione = async (run, fermo) => {
+    stopped_reason = { ...fermo, run_id: run.id, label: run.label ?? null };
+    await api.progress(command_id, `⛔ run ${run.id}: ${fermo.detail}`);
   };
   // Una run per nome si traduce sulla mappa viva: {target, delta, ignoti} di btMappa.js. Solo
   // letture: il grafico si tocca dopo, e solo se nessun nome manca.
@@ -305,9 +323,20 @@ export async function grindSession(opts, deps = {}) {
   // Sessione 66, 2026-08-24: tre run, controllo compreso, e diciotto minuti.
   // Si guarda UNA volta, prima della run 1: se lo studio e' rotto lo e' per tutta la matrice. E
   // nessuna run va marcata `failed` — non e' colpa loro: restano `pending` per quando si ripara.
+  // Se la prima run pretende una versione, prima si prova a mettere quella: a essere rotta puo' essere
+  // solo la versione sbagliata. Se non si sostituisce, il fermo resta quello di sempre.
+  if (rotta) {
+    try { inMano = await prossimaRun(); } catch { /* senza run da guardare resta il fermo */ }
+    const fermo = inMano ? await assicuraVersione(inMano) : null;
+    if (fermo) await fermaVersione(inMano, fermo);
+    if (fermo || sullaVersione.version_loaded) rotta = false;
+  }
+  if (rotta && erroreDalNome) {
+    if (restoreHidden) await setStrategyVisibility(entity_id, false).catch(() => {});
+    throw erroreDalNome;
+  }
   try {
-    const stato = await readStudyStatus(entity_id);
-    if (stato && stato.ok === false) {
+    if (rotta) {
       const err = stato.error || 'errore di runtime';
       stopped_reason = {
         kind: 'study_runtime_error',
@@ -316,7 +345,7 @@ export async function grindSession(opts, deps = {}) {
       };
       await api.progress(command_id, `⛔ strategia in errore di runtime ("${err}") — non eseguo nessuna run`);
     }
-  } catch { /* guardia, non oracolo: se lo stato non e' leggibile si prosegue */ }
+  } catch { /* un avviso non consegnato non cambia il fermo */ }
 
   // Le Proprieta' della commissione devono tornare com'erano su OGNI uscita dal ciclo, anche per
   // un'eccezione fuori dal try per-run (es. `prossimaRun`): un chart lasciato con una commissione
@@ -332,15 +361,14 @@ export async function grindSession(opts, deps = {}) {
     if (max_runs && executed + failed >= max_runs) break;
 
     cron.apri();
-    const run = await prossimaRun();
+    const run = inMano ?? await prossimaRun();
+    inMano = null;
     if (!run) { cron.scarta(); break; }
 
-    // La run resta `pending`: non e' colpa sua, e si riprende appena la versione e' quella giusta.
     const fermoVersione = await assicuraVersione(run);
     if (fermoVersione) {
       cron.scarta();
-      stopped_reason = { ...fermoVersione, run_id: run.id, label: run.label ?? null };
-      await api.progress(command_id, `⛔ run ${run.id}: ${fermoVersione.detail}`);
+      await fermaVersione(run, fermoVersione);
       break;
     }
 

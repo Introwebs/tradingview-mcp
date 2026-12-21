@@ -87,7 +87,8 @@ export function resolveStrategyEntity(state, strategyName) {
   if (hits.length > 1) return { error: { kind: 'strategy_ambiguous', detail: `${hits.length} studi col titolo "${wanted}" (${hits.map((h) => h.id).join(', ')})` } };
   const hit = hits[0];
   if (hit && hit.error) {
-    return { error: { kind: 'strategy_in_error', detail: `la strategia "${wanted}" è in errore di runtime: ${hit.error}` } };
+    // L'id si da' lo stesso: chi conosce la versione attesa puo' sostituirla (portaVersione).
+    return { entity_id: hit.id, error: { kind: 'strategy_in_error', detail: `la strategia "${wanted}" è in errore di runtime: ${hit.error}` } };
   }
   return { entity_id: hit.id };
 }

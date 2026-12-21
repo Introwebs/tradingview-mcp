@@ -154,14 +154,19 @@ export async function applyBacktest(opts, deps = {}) {
   if (!bt) return fail('backtest_not_found', `backtest #${backtest_id} non trovato`);
 
   const ris = resolveStrategyEntity(await getChartState(), bt.strategy_name);
-  if (ris.error) return fail(ris.error.kind, ris.error.detail);
+  // Una strategia in errore puo' essere solo la versione sbagliata: se quella giusta si conosce, prima
+  // si prova a metterla. Se non si sostituisce, il fermo e' quello di sempre.
+  const inErrore = ris.error?.kind === 'strategy_in_error' ? ris.error : null;
+  if (ris.error && !(inErrore && bt.project_version?.id)) return fail(ris.error.kind, ris.error.detail);
   let entity_id = ris.entity_id;
 
   // ⛔ PRIMA DI TUTTO, LA VERSIONE ⛔
   // Replicare la 1.6.0 su un grafico con la 1.7.0 ha corrotto la strategia (#1855, 21/12/2026). Si
   // confronta il codice e, se e' un altro, si mette la versione salvata giusta: da qui in poi vale il
   // SUO id. Codice non leggibile o piattaforma senza `project_version`: restano i controlli sotto.
+  let richiestaPrimaDellaVersione; // definita solo se si carica una versione; null = non leggibile
   if (bt.project_version?.id) {
+    const richiesta = await richiestaCorrente();
     const v = await portaVersione(
       { entity_id, versione: bt.project_version, soggetto: 'Il backtest è' },
       { api, nota, verificaVersione, caricaVersione },
@@ -169,6 +174,8 @@ export async function applyBacktest(opts, deps = {}) {
     if (v.errore) return fail('version_mismatch', v.errore);
     entity_id = v.entity_id;
     sullaVersione = { ...(v.caricata && { version_loaded: v.caricata }), ...(v.avviso && { version_warning: v.avviso }) };
+    if (v.caricata) richiestaPrimaDellaVersione = richiesta;
+    else if (inErrore) return fail(inErrore.kind, inErrore.detail);
   }
 
   const info = await readInputsInfo(entity_id);
@@ -241,14 +248,19 @@ export async function applyBacktest(opts, deps = {}) {
   // Dal 2026-11-23 il rinfresco aspetta che la richiesta partita col cambio di contesto ATTERRI: su
   // quattro anni di M5 impiega 5-7 s, e in quel tempo il pannello mostra il report di prima.
   // La prova e' una richiesta PIU' RECENTE di quella letta prima del cambio, atterrata.
-  const sincPrima = (contesto.contestoCambiato && reqPrimaDelContesto === null)
+  // Una versione appena caricata vale come un cambio di contesto: il pannello non dice di quale studio
+  // sono i numeri.
+  const versioneNuova = richiestaPrimaDellaVersione !== undefined;
+  const ricalcoloAtteso = contesto.contestoCambiato || versioneNuova;
+  const daSuperare = contesto.contestoCambiato ? reqPrimaDelContesto : versioneNuova ? richiestaPrimaDellaVersione : null;
+  const sincPrima = (ricalcoloAtteso && daSuperare === null)
     ? NON_SINCRONIZZABILE
-    : await sincronizza({ richiestaDopo: contesto.contestoCambiato ? reqPrimaDelContesto : null });
+    : await sincronizza({ richiestaDopo: daSuperare });
   if (sincPrima.disponibile && sincPrima.deep) {
     if (!sincPrima.ok) return fail(...reportNonArrivato(sincPrima), appliedSoFar());
     // Contesto cambiato ma nessun ricalcolo fatto ne' chiesto: non c'e' prova, resta il rinfresco di prima.
     if (sincPrima.attuale === 'senza_richiesta') await aggiornaReportSeObsoleto();
-  } else if (contesto.contestoCambiato) {
+  } else if (ricalcoloAtteso) {
     await aggiornaReportSeObsoleto();
   }
   const prima = await leggi(entity_id);

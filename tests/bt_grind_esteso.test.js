@@ -239,3 +239,29 @@ test('richiesta che non atterra in tempo: report_not_synced, niente numeri regis
   assert.match(out.stopped_reason.detail, /timeout/);
   assert.match(reclaimed[0].motivo, /report_not_synced: timeout/);
 });
+
+// Il pannello non dice di quale studio sono i numeri: subito dopo il cambio mostra ancora la versione di prima.
+const metricheVersione = (p, i) => ({
+  net_profit: i.ver * 1000, net_profit_percent: 0.01, max_drawdown: 10, max_drawdown_percent: 0.005,
+  profit_factor: 1.5, total_trades: i.ver * 100, percent_profitable: 0.5,
+});
+
+test('versione caricata, stesso periodo e stessi input: si registra il report della versione NUOVA, anche se la richiesta parte tardi', async () => {
+  for (const leggibile of [true, false]) {
+    const tv = creaTesterFinto({ periodo: P4, inputs: { ...BASE, ver: 3 }, durataMs: 5000, requestIdIniziale: 7, metriche: metricheVersione });
+    const attesa = { expected_version: { id: 16, version_number: '1.6.0' } };
+    const { deps, finalized } = depsEsteso({ tv, runs: [run(1, 2, P4, attesa), run(2, 2, P4, attesa)] });
+    let richiesteAlCarico = null;
+    deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+    deps.caricaVersione = async () => { richiesteAlCarico = tv.stato.requestId; tv.cambiaVersione(2, 6000); return { ok: true, entity_id: 'ent2', tv_version: '2.0' }; };
+    // Modello illeggibile: restano le attese di prima, e il giro non si ferma.
+    if (!leggibile) deps.readDeepState = async () => ({ found: false });
+
+    const out = await grindSession({ session_id: 36, entity_id: 'ent1' }, deps);
+
+    assert.equal(out.stopped_reason, null);
+    assert.equal(finalized.length, 2);
+    if (leggibile) assert.deepEqual(finalized.map((f) => f.payload.total_trades), [200, 200]);
+    assert.equal(richiesteAlCarico, 7);
+  }
+});

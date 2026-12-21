@@ -299,8 +299,8 @@ export async function leggiMetricheEffettive(entityId, { readReportFor, readPane
  * Misura UNA prova sul chart e dice come e' finita, senza scrivere niente da nessuna parte.
  *
  * `amb` = { entity_id, info, idsCommissione, stato, deps, opzioni, cron, nota, leggiPadre }:
- *  - `stato` = { prevFp, snapshotCommissione }, mutabile e condiviso fra le prove: il nucleo lo
- *    aggiorna negli stessi punti in cui lo aggiornava il ciclo. Dopo una prova `misurata` `prevFp`
+ *  - `stato` = { prevFp, snapshotCommissione, richiestaPrimaDellaVersione }, mutabile e condiviso fra
+ *    le prove: il nucleo lo aggiorna negli stessi punti in cui lo aggiornava il ciclo. Dopo una prova `misurata` `prevFp`
  *    lo aggiorna chi chiama, a salvataggio fatto, come prima.
  *  - `deps` = le dipendenze TradingView gia' risolte da chi chiama; `leggiPadre(id)` legge il
  *    backtest padre di una variante di costo.
@@ -367,6 +367,13 @@ export async function misuraProva(run, amb) {
   // ricarica la serie e farebbe ripartire il calcolo dopo il set, falsando l'attesa.
   const reqPrimaDelContesto = await richiestaCorrente();
   const { problemi, periodo, contestoCambiato } = await applicaContestoRun(run, ctxRun);
+  // Una versione appena caricata vale come un cambio di contesto: il pannello non dice di quale studio
+  // sono i numeri, quindi serve una richiesta piu' recente di quella letta prima di caricarla. Vale per
+  // la sola prova dopo il carico. Se e' cambiato anche il contesto, conta il riferimento piu' recente.
+  const versioneNuova = stato.richiestaPrimaDellaVersione !== undefined;
+  const ricalcoloAtteso = contestoCambiato || versioneNuova;
+  const daSuperare = contestoCambiato ? reqPrimaDelContesto : versioneNuova ? stato.richiestaPrimaDellaVersione : null;
+  stato.richiestaPrimaDellaVersione = undefined;
   cron.segna('contesto');
   if (problemi.length) return { uscita: 'contesto', problema: problemi[0] };
 
@@ -393,19 +400,19 @@ export async function misuraProva(run, amb) {
   // Dopo un cambio di contesto la prova e' una richiesta PIU' RECENTE di quella letta prima del
   // cambio, atterrata: il silenzio del tester non basta (la richiesta puo' non essere ancora
   // partita). Se quel riferimento non si e' potuto leggere, non si sincronizza.
-  const sincPrima = (contestoCambiato && reqPrimaDelContesto === null)
+  const sincPrima = (ricalcoloAtteso && daSuperare === null)
     ? NON_SINCRONIZZABILE
-    : await sincronizza({ richiestaDopo: contestoCambiato ? reqPrimaDelContesto : null });
+    : await sincronizza({ richiestaDopo: daSuperare });
   if (sincPrima.disponibile && sincPrima.deep) {
     if (!sincPrima.ok) { cron.segna('baseline'); return { uscita: 'report_prima', sinc: sincPrima }; }
     if (sincPrima.click > 0) await nota(`run ${run.id}: report obsoleto all'inizio della run, aggiornato prima della baseline`);
     // Il contesto e' cambiato ma TradingView non ha fatto ne' chiesto nessun ricalcolo: non c'e'
     // prova, quindi resta anche il rinfresco di prima.
     if (sincPrima.attuale === 'senza_richiesta') await aggiornaReportSeObsoleto();
-  } else if (contestoCambiato) {
+  } else if (ricalcoloAtteso) {
     const rinfresco = await aggiornaReportSeObsoleto();
     if (rinfresco.cliccato) {
-      await nota(`run ${run.id}: contesto cambiato, report aggiornato prima della baseline`);
+      await nota(`run ${run.id}: ${contestoCambiato ? 'contesto cambiato' : 'versione cambiata'}, report aggiornato prima della baseline`);
     }
   }
   let baselineFp = stato.prevFp;

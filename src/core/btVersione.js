@@ -163,11 +163,14 @@ async function attendiCaricamento(entityId, { evaluate, sleep, now, timeoutMs })
   return false;
 }
 
-/** Le Proprieta' dello studio nella forma dell'archivio (id → nome, tipo, valore). */
+/** Le Proprieta' dello studio nella forma dell'archivio (id → nome, tipo, valore). `vuota`: nessun valore leggibile. */
 async function leggiProprieta(entityId, evaluate) {
   const valori = await readInputValues(entityId, { evaluate });
   const { properties } = classifyInputs(await readInputsInfo(entityId, { evaluate }));
-  return Object.fromEntries(properties.map((p) => [p.id, { name: p.name, type: p.type, value: valori[p.id] ?? null }]));
+  return {
+    vuota: !Object.keys(valori).length,
+    proprieta: Object.fromEntries(properties.map((p) => [p.id, { name: p.name, type: p.type, value: valori[p.id] ?? null }])),
+  };
 }
 
 // ── Verifica ─────────────────────────────────────────────────────────────────────────────────────
@@ -251,9 +254,11 @@ async function cercaVersione(scriptId, code, evaluate) {
  * vecchia resta. Lo studio nuovo ha un id NUOVO e parte dai default del codice.
  *
  * `mantieni_proprieta`: le Proprieta' (capitale, commissioni, size…) dello studio vecchio passano al
- * nuovo. Serve a chi non le scrive da se': `bt_grind` misura con quelle che trova sul grafico.
+ * nuovo. Serve a chi non le scrive da se': `bt_grind` misura con quelle che trova sul grafico. Passano
+ * tutte o non si carica. Da uno studio in errore non passano mai: possono leggersi e essere sbagliate
+ * (visto dal vivo: capitale 1, commissione 2). Restano quelle del codice, con `proprieta_default`.
  *
- * @returns {Promise<{ok: true, entity_id, script_id, tv_version, version_number} | {ok: false, motivo}>}
+ * @returns {Promise<{ok: true, entity_id, script_id, tv_version, version_number, proprieta_default?} | {ok: false, motivo}>}
  */
 export async function caricaVersione({ script_id, version_id, entity_id, mantieni_proprieta = false }, deps = {}) {
   const {
@@ -276,18 +281,44 @@ export async function caricaVersione({ script_id, version_id, entity_id, mantien
   if (!idPrima.has(entity_id)) return no('la strategia da sostituire non è più sul grafico');
 
   let nuovo = null;
+  let toltaLaVecchia = false; // chiesto di toglierla: da qui puo' sparire in qualunque momento
+  const presenti = async () => { const l = await elencoStudi(evaluate); return l && new Set(l.map((s) => s.id)); };
   const annulla = async (perche) => {
+    // Senza la prova che la vecchia c'e' ancora non si toglie la nuova: resterebbe un grafico vuoto.
+    if (toltaLaVecchia) {
+      const ora = await presenti();
+      if (!ora) return no(`${perche}; non riesco a rileggere gli studi: controlla sul grafico che ci sia una sola copia della strategia`);
+      if (!ora.has(entity_id)) {
+        return no(perche + (ora.has(nuovo)
+          ? '; la strategia di prima non c\'è più: sul grafico è rimasta la copia appena aggiunta'
+          : '; sul grafico non c\'è più nessuna delle due: rimetti la strategia a mano'));
+      }
+    }
     const aggiunti = async () => ((await elencoStudi(evaluate)) || [])
       .filter((s) => s.id === nuovo || (!idPrima.has(s.id) && s.script_id === script_id)).map((s) => s.id);
     const daTogliere = new Set(await aggiunti());
     if (nuovo) daTogliere.add(nuovo);
     for (const id of daTogliere) await togliStudio(id, evaluate);
     const rimasti = daTogliere.size ? await aggiunti() : [];
-    return no(perche + (rimasti.length ? '; attenzione: sul grafico è rimasta anche la copia appena aggiunta, toglila a mano' : ''));
+    // La vecchia puo' andarsene proprio adesso, dopo la rilettura: allora si dice.
+    const ora = toltaLaVecchia ? await presenti() : null;
+    return no(perche
+      + (rimasti.length ? '; attenzione: sul grafico è rimasta anche la copia appena aggiunta, toglila a mano' : '')
+      + (ora && !ora.has(entity_id) && !rimasti.length ? '; attenzione: sul grafico non c\'è più nemmeno la strategia di prima, rimettila a mano' : ''));
   };
 
+  let proprietaDefault = false;
   try {
-    const proprieta = mantieni_proprieta ? await leggiProprieta(entity_id, evaluate) : null;
+    let proprieta = null;
+    if (mantieni_proprieta) {
+      const letta = await leggiProprieta(entity_id, evaluate);
+      proprietaDefault = letta.vuota || !(await readStudyStatus(entity_id, { evaluate })).ok;
+      if (!proprietaDefault) {
+        proprieta = letta.proprieta;
+        const nonLette = Object.values(proprieta).filter((p) => p.value === null).map((p) => p.name);
+        if (nonLette.length) return no(`non riesco a leggere queste Proprietà della strategia sul grafico: ${nonLette.join(', ')}`);
+      }
+    }
 
     const ins = await inserisciStudio(script_id, versione, evaluate, timeoutMs);
     if (!ins.id) return await annulla(`TradingView non ha caricato la versione ${versione} (${ins.motivo})`);
@@ -301,7 +332,10 @@ export async function caricaVersione({ script_id, version_id, entity_id, mantien
     if (!await attendiCaricamento(nuovo, attesa)) return await annulla(`la versione ${versione} non ha finito di caricarsi`);
 
     if (proprieta) {
-      const { resolved } = resolveInputKeys(await readInputsInfo(nuovo, { evaluate }), proprieta);
+      const { resolved, unresolved } = resolveInputKeys(await readInputsInfo(nuovo, { evaluate }), proprieta);
+      if (unresolved.length) {
+        return await annulla(`la versione ${versione} non ha queste Proprietà della strategia sul grafico: ${unresolved.map((k) => proprieta[k]?.name ?? k).join(', ')}`);
+      }
       const applicate = async () => readbackMatches(resolved, await readInputValues(nuovo, { evaluate }));
       if (!await applicate()) {
         await setInputs({ entity_id: nuovo, inputs: resolved });
@@ -313,17 +347,24 @@ export async function caricaVersione({ script_id, version_id, entity_id, mantien
     const stato = await readStudyStatus(nuovo, { evaluate });
     if (!stato.ok) return await annulla(`la versione ${versione} è in errore su TradingView: "${stato.error || 'errore di runtime'}"`);
 
+    toltaLaVecchia = true;
     await togliStudio(entity_id, evaluate);
-    // Puo' sparire un attimo dopo: rinunciare subito toglierebbe la nuova mentre se ne va anche la vecchia.
+    // Puo' sparire un attimo dopo. La prova e' l'elenco degli studi: uno studio che non si legge non e'
+    // uno studio tolto.
     const limite = now() + 3000;
-    while ((await leggiIdentita(entity_id, evaluate)).script_id) {
-      if (now() >= limite) return await annulla('la strategia di prima non si è tolta dal grafico');
+    for (;;) {
+      const ora = await presenti();
+      if (ora && !ora.has(entity_id) && ora.has(nuovo)) break;
+      if (now() >= limite) return await annulla(ora?.has(entity_id) ? 'la strategia di prima non si è tolta dal grafico' : 'il cambio di versione non è confermato');
       await sleep(250);
     }
   } catch (e) {
     return annulla(`errore durante il cambio: ${e.message}`);
   }
-  return { ok: true, entity_id: nuovo, script_id, tv_version: versione, version_number: atteso.version_number };
+  return {
+    ok: true, entity_id: nuovo, script_id, tv_version: versione, version_number: atteso.version_number,
+    ...(proprietaDefault && { proprieta_default: true }),
+  };
 }
 
 // ── Il passo comune di bt_apply e bt_grind ───────────────────────────────────────────────────────
@@ -356,9 +397,10 @@ export async function portaVersione({ entity_id, versione, soggetto, mantieni_pr
   if (!c.ok) {
     return { entity_id, errore: `${diversa}. Non sono riuscito a mettere la ${numero}: ${c.motivo}. ${rimedioVersione(numero)}; poi rilancia.` };
   }
-  await nota(`Sul grafico adesso c'è la ${numero} (versione ${c.tv_version} su TradingView) al posto della versione ${v.tv_version}`);
+  await nota(`Sul grafico adesso c'è la ${numero} (versione ${c.tv_version} su TradingView) al posto della versione ${v.tv_version}`
+    + (c.proprieta_default ? '. Quella di prima era in errore: le Proprietà (capitale, commissioni, size) sono quelle scritte nel codice, controllale' : ''));
   return {
     entity_id: c.entity_id,
-    caricata: { version_number: numero, tv_version: c.tv_version, tv_version_prima: v.tv_version, entity_id: c.entity_id },
+    caricata: { version_number: numero, tv_version: c.tv_version, tv_version_prima: v.tv_version, entity_id: c.entity_id, ...(c.proprieta_default && { proprieta_default: true }) },
   };
 }

@@ -105,6 +105,11 @@ export function creaTesterFinto({
     metricheDi: (p, i, tf = s.timeframe) => metriche(p, i, String(tf)),
     setPeriodo(p) { contesto(() => { s.periodo = { ...p }; s.deep = true; }); },
     setTimeframe(tf) { contesto(() => { s.timeframe = String(tf); }); },
+    /** Un'altra versione della strategia (`inputs.ver`): la richiesta parte da sola, senza banner, dopo `ritardoMs`. */
+    cambiaVersione(ver, ritardoMs) {
+      s.inputs = { ...s.inputs, ver };
+      tra(ritardoMs, parti);
+    },
     setInputs(nuovi) {
       const cambiati = Object.keys(nuovi).filter((k) => s.inputs[k] !== nuovi[k]);
       s.inputs = { ...s.inputs, ...nuovi };

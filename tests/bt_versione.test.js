@@ -17,6 +17,7 @@ const V17 = '//@version=6\nstrategy("S")\nx = input.bool(true, "Breakeven")\nplo
 function pagina({
   salvate = { '1.0': 'vecchio', '2.0': V16, '3.0': V17 }, inserisci = 'giusta', facade = 'ok', caricamenti = 2, listaOk = true,
   suGrafico = [{ id: 'old', script_id: ID, ver: '3.0' }], togliVecchio = true, dopoAttese = 0, stato = null,
+  statoVecchio = null, valoriVecchio = null, proprietaNuovo = 'pyramiding', dopoTolto = null,
 } = {}) {
   const visto = { get: [], inserite: [], tolti: [] };
   const crea = ({ id, script_id, ver, nome = 'S', strategia = true }) => {
@@ -26,9 +27,9 @@ function pagina({
       id: () => id,
       metaInfo: () => ({ scriptIdPart: script_id, description: nome, pine: ver ? { version: ver } : undefined }),
       isLoading: () => { if (resta > 0) { resta -= 1; return true; } return false; },
-      status: () => (stato && id !== 'old' ? { type: 3, errorDescription: { error: stato } } : { type: 0 }),
-      getInputsInfo: () => [{ id: 'in_0', name: 'RR', type: 'float', group: 'G' }, { id: 'in_1', name: 'pyramiding', type: 'integer' }],
-      getInputValues: () => [{ id: 'in_0', value: 2 }, { id: 'in_1', value: piramide }],
+      status: () => (id === 'old' && statoVecchio ? { type: 3, errorDescription: { error: statoVecchio } } : stato && id !== 'old' ? { type: 3, errorDescription: { error: stato } } : { type: 0 }),
+      getInputsInfo: () => [{ id: 'in_0', name: 'RR', type: 'float', group: 'G' }, { id: 'in_1', name: id === 'old' ? 'pyramiding' : proprietaNuovo, type: 'integer' }],
+      getInputValues: () => (id === 'old' && valoriVecchio) || [{ id: 'in_0', value: 2 }, { id: 'in_1', value: piramide }],
       imposta: (v) => { piramide = v; },
       ...(strategia && { reportData: () => null }),
     };
@@ -49,6 +50,9 @@ function pagina({
       visto.tolti.push(id);
       if (id === 'old' && (!togliVecchio || dopoAttese)) { sparisce = togliVecchio; return; }
       studi = studi.filter((s) => s.id() !== id);
+      // Cio' che succede al grafico subito dopo che la vecchia se n'e' andata.
+      if (id === 'old' && dopoTolto === 'elenco giu') listaOk = false;
+      if (id === 'old' && dopoTolto === 'sparisce anche la nuova') studi = [];
     },
     _chartWidget: {
       model: () => ({ model: () => ({ dataSources: () => studi }) }),
@@ -271,4 +275,66 @@ test('versionCode: il token va solo alla stessa origine della piattaforma; senza
   const negato = await via('https://a.test/codice', 403);
   assert.equal(negato.r.code, null);
   assert.match(negato.r.motivo, /403/);
+
+  // La rete che cade: il link firmato non deve finire nei messaggi.
+  const giu = makeApi({ base: 'https://a.test', token: 'T', fetchImpl: async (url) => {
+    if (url.includes('/api/v1/versions/')) return { ok: true, status: 200, json: async () => ({ data: { id: 16, version_number: '1.6.0', code_url: 'https://a.test/codice?signature=segreta' } }) };
+    throw new Error('fetch failed https://a.test/codice?signature=segreta');
+  } });
+  const caduta = await giu.versionCode(16);
+  assert.deepEqual([caduta.code, caduta.version_number], [null, '1.6.0']);
+  assert.match(caduta.motivo, /non si è scaricato/);
+  assert.doesNotMatch(caduta.motivo, /segreta|https?:/);
+});
+
+const CON_PROPRIETA = { ...CARICA, mantieni_proprieta: true };
+
+test('una Proprieta non letta o che la versione nuova non ha → non si carica, e si dice quale', async () => {
+  for (const [opz, atteso] of [
+    [{ valoriVecchio: [{ id: 'in_0', value: 2 }] }, /non riesco a leggere.*pyramiding/],
+    [{ proprietaNuovo: 'Margin Long' }, /non ha.*pyramiding/],
+  ]) {
+    const p = pagina(opz);
+    const r = await caricaVersione(CON_PROPRIETA, deps(p));
+    assert.equal(r.ok, false);
+    assert.match(r.motivo, atteso);
+    assert.deepEqual(p.studi(), [['old', '3.0']]);
+  }
+});
+
+test('strategia vecchia in errore o senza valori → le Proprieta non passano, anche se si leggono, e si dice', async () => {
+  for (const opz of [{ statoVecchio: "Can't parse pine" }, { valoriVecchio: [] }]) {
+    const p = pagina(opz);
+    const d = { ...deps(p), setInputs: async () => { throw new Error('non si scrive niente'); } };
+    const r = await caricaVersione(CON_PROPRIETA, d);
+    assert.deepEqual([r.ok, r.proprieta_default], [true, true], JSON.stringify(r));
+    assert.deepEqual(p.studi(), [['new1', '2.0']]);
+  }
+  const note = [];
+  const r = await portaVersione({ entity_id: 'old', versione: { id: 16, version_number: '1.6.0' }, soggetto: 'La misura è', mantieni_proprieta: true }, {
+    nota: async (m) => { note.push(m); }, verificaVersione: async () => ({ ok: false, script_id: ID, tv_version: '3.0' }),
+    caricaVersione: async () => ({ ok: true, entity_id: 'new1', tv_version: '2.0', proprieta_default: true }),
+  });
+  assert.equal(r.caricata.proprieta_default, true);
+  assert.match(note.at(-1), /Proprietà.*quelle scritte nel codice/);
+});
+
+test('tolta la vecchia, se il grafico non conferma non si toglie anche la nuova, e si dice cosa e rimasto', async () => {
+  const cieco = pagina({ dopoTolto: 'elenco giu' });
+  const r = await caricaVersione(CARICA, deps(cieco));
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /non riesco a rileggere gli studi/);
+  assert.deepEqual(cieco.studi(), [['new1', '2.0']]);
+
+  const vuoto = await caricaVersione(CARICA, deps(pagina({ dopoTolto: 'sparisce anche la nuova' })));
+  assert.equal(vuoto.ok, false);
+  assert.match(vuoto.motivo, /non c'è più nessuna delle due/);
+});
+
+test('la vecchia non si legge ma e ancora sul grafico → non vale come tolta', async () => {
+  const p = pagina({ togliVecchio: false });
+  const vero = p.chart.getStudyById;
+  p.chart.getStudyById = (id) => { if (id === 'old' && p.visto.tolti.includes('old')) throw new Error('illeggibile'); return vero(id); };
+  assert.equal((await caricaVersione(CARICA, deps(p))).ok, false);
+  assert.deepEqual(p.studi(), [['old', '3.0']]);
 });

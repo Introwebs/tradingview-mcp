@@ -1768,3 +1768,38 @@ test('run di ricerca (expected_version null o assente): la versione non si verif
   const out = await grindSession(OPZ, deps);
   assert.deepEqual([out.executed, 'version_loaded' in out, 'version_warning' in out], [2, false, false]);
 });
+
+test('strategia in errore: di un altra versione si sostituisce e si misura; negli altri casi resta il fermo di sempre', async () => {
+  const prova = async (run, v, { perNome = false } = {}) => {
+    const { deps } = makeDeps({ runs: [run], metricsSeq: sequenza });
+    const passi = traccia(deps);
+    deps.readStudyStatus = async (id) => (id === 'ent1' ? { ok: false, type: 3, error: "Can't parse pine" } : { ok: true, type: 0, error: null });
+    const vero = deps.getChartState;
+    deps.getChartState = async () => ({ ...await vero(), studies: [{ id: 'ent1', name: 'S', error: "Can't parse pine" }] });
+    deps.verificaVersione = async () => { if (!v) throw new Error('non deve essere chiamata'); return v; };
+    deps.caricaVersione = async () => ({ ok: true, entity_id: 'ent2', tv_version: '2.0' });
+    const { entity_id, ...senzaId } = OPZ;
+    return { passi, out: await grindSession(perNome ? { ...senzaId, strategy_name: 'S' } : OPZ, deps) };
+  };
+  const altra = { ok: false, script_id: 'USER;a', tv_version: '3.0' };
+  for (const perNome of [false, true]) {
+    const { out, passi } = await prova(runMisura(), altra, { perNome });
+    assert.deepEqual([out.stopped_reason, out.executed, out.entity_id], [null, 1, 'ent2']);
+    assert.deepEqual(passi, ['markRunning', 'setInputs:ent2']);
+  }
+  for (const [run, v] of [[runMisura(), { ok: true }], [runMisura(), { ok: null, motivo: 'x' }], [runMisura({ expected_version: null }), null]]) {
+    const { out, passi } = await prova(run, v);
+    assert.deepEqual([out.stopped_reason.kind, passi], ['study_runtime_error', []]);
+    await assert.rejects(prova(run, v, { perNome: true }), /strategy_in_error/);
+  }
+});
+
+test('strategia in errore e versione giusta che non si riesce a mettere → version_mismatch, run ancora in coda', async () => {
+  const { deps } = makeDeps({ runs: [runMisura()], metricsSeq: sequenza });
+  const passi = traccia(deps);
+  deps.readStudyStatus = async () => ({ ok: false, type: 3, error: 'rotta' });
+  deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+  deps.caricaVersione = async () => ({ ok: false, motivo: 'nessuna versione ha quel codice' });
+  const out = await grindSession(OPZ, deps);
+  assert.deepEqual([out.stopped_reason.kind, out.stopped_reason.run_id, passi], ['version_mismatch', 1, []]);
+});

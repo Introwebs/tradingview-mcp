@@ -587,3 +587,33 @@ test('piattaforma senza project_version → nessuna verifica', async () => {
   assert.equal(out.ok, true);
   assert.equal('version_warning' in out || 'version_loaded' in out, false);
 });
+
+test('versione caricata, stesso periodo e stessi input: le metriche sono della versione NUOVA, anche se la richiesta parte tardi', async () => {
+  const metriche = (p, i) => ({ net_profit: i.ver * 1000, net_profit_percent: 0.01, max_drawdown: 10, max_drawdown_percent: 0.005, profit_factor: 1.5, total_trades: i.ver * 100, percent_profitable: 0.5 });
+  const tv = creaTesterFinto({ periodo: P4E, inputs: { in_0: 2, in_40: 10000, ver: 3 }, durataMs: 5000, requestIdIniziale: 7, metriche });
+  const bt = { ...btEsteso(tv, 2), total_trades: 200, net_profit: 2000, project_version: BT_VER.project_version };
+  const { deps } = depsEsteso(tv, bt);
+  deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+  deps.caricaVersione = async () => { tv.cambiaVersione(2, 6000); return { ok: true, entity_id: 'ent-2', tv_version: '2.0' }; };
+  const out = await applyBacktest({ backtest_id: 263 }, deps);
+  assert.equal(out.ok, true, JSON.stringify(out.error));
+  assert.deepEqual([out.metrics.total_trades, out.vs_backtest.total_trades_delta], [200, 0]);
+});
+
+test('strategia in errore: di un altra versione si sostituisce; giusta, non verificabile o senza versione resta strategy_in_error', async () => {
+  const prova = async (bt, v) => {
+    const { deps } = makeDeps({ bt });
+    const vero = deps.getChartState;
+    deps.getChartState = async () => { const s = await vero(); return { ...s, studies: s.studies.map((x) => ({ ...x, error: "Can't parse pine" })) }; };
+    let caricate = 0;
+    deps.verificaVersione = async () => { if (!v) throw new Error('non deve essere chiamata'); return v; };
+    deps.caricaVersione = async () => { caricate += 1; return { ok: true, entity_id: 'ent-2', tv_version: '2.0' }; };
+    return { out: await applyBacktest({ backtest_id: 1056 }, deps), caricate };
+  };
+  const altra = await prova(BT_VER, { ok: false, script_id: 'USER;a', tv_version: '3.0' });
+  assert.deepEqual([altra.out.ok, altra.out.entity_id, altra.caricate], [true, 'ent-2', 1]);
+  for (const [bt, v] of [[BT_VER, { ok: true }], [BT_VER, { ok: null, motivo: 'x' }], [BT, null]]) {
+    const { out, caricate } = await prova(bt, v);
+    assert.deepEqual([out.error?.kind, caricate], ['strategy_in_error', 0]);
+  }
+});

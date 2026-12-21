@@ -189,9 +189,14 @@ export function makeApi({
       let stessaOrigine;
       try { stessaOrigine = new URL(v.code_url).origin === new URL(base).origin; }
       catch { return esito({ motivo: 'il link del codice sulla piattaforma non è valido' }); }
-      const res = await inviaConRitento('GET', v.code_url, { intero: true, senzaToken: !stessaOrigine });
-      if (!res.ok) return esito({ motivo: `il codice sulla piattaforma non si apre (HTTP ${res.status})` });
-      return esito({ code: await res.text() });
+      try {
+        const res = await inviaConRitento('GET', v.code_url, { intero: true, senzaToken: !stessaOrigine });
+        if (!res.ok) return esito({ motivo: `il codice sulla piattaforma non si apre (HTTP ${res.status})` });
+        return esito({ code: await res.text() });
+      } catch {
+        // Motivo fisso: l'errore di rete porta con se' il link firmato, che non va nei messaggi.
+        return esito({ motivo: 'il codice non si è scaricato dalla piattaforma: controlla la connessione' });
+      }
     },
     markRunning(runId) {
       return req('PATCH', `/api/v1/backtest-runs/${runId}`, { body: { status: 'running', increment_attempts: true } });
