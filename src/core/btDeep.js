@@ -34,7 +34,7 @@
  * TradingView e puo' cambiare. Per questo ogni funzione qui dichiara quando NON riesce a leggerlo o a
  * interpretarlo (`found: false` / `disponibile: false`) e il chiamante torna alle attese di prima.
  */
-import { evaluate as realEvaluate } from '../connection.js';
+import { evaluate as realEvaluate, safeString } from '../connection.js';
 
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -297,6 +297,70 @@ export async function sincronizzaDopoVersione({ sincronizza, aggiornaReport, ric
   return dopo.attuale === 'senza_richiesta' ? { ...dopo, ok: false, motivo: 'richiesta_non_partita' } : dopo;
 }
 
+// ── Versione caricata, report non ancora provato ─────────────────────────────────────────────────
+//
+// Fra il carico di una versione e il suo primo report la misura puo' fermarsi (report non arrivato,
+// pannello chiuso, periodo non applicato, un'eccezione). La chiamata dopo trova gia' la versione giusta
+// sul grafico, quindi non carica niente e, senza un segno, prenderebbe per buoni i numeri della versione
+// di prima. Il segno sta nella pagina, per entity_id: la richiesta letta PRIMA del carico (null se non si
+// leggeva). Lo mette `inserisciStudio` (btVersione.js) nello stesso istante in cui lo studio nasce; si
+// toglie quando una richiesta piu' recente e' atterrata.
+//
+// Quando il segno non c'e' piu', e perche' va bene:
+//  - strategia tolta e rimessa: ha un altro id, e il suo report parte da capo;
+//  - pagina ricaricata: `window` e' nuova. Anche il contatore delle richieste riparte, quindi il
+//    riferimento di prima non si potrebbe piu' superare; e i numeri che la pagina nuova mostra li ha
+//    calcolati lei, con la versione che c'e' sul grafico adesso.
+export const SEGNO_REPORT = '__paReportDaProvare';
+
+/** Il segno nella pagina. `leggi`: undefined = nessun segno, altrimenti il riferimento (numero o null). */
+export function segnoNellaPagina({ evaluate = realEvaluate } = {}) {
+  const mappa = `(window.${SEGNO_REPORT} || {})`;
+  return {
+    async leggi(entityId) {
+      try {
+        const r = await evaluate(`(function() { var m = ${mappa}; var k = ${safeString(entityId)}; return Object.prototype.hasOwnProperty.call(m, k) ? { r: m[k] } : null; })()`);
+        return r ? r.r ?? null : undefined;
+      } catch { return undefined; }
+    },
+    async metti(entityId, riferimento) {
+      try { await evaluate(`(function() { var m = window.${SEGNO_REPORT} = ${mappa}; m[${safeString(entityId)}] = ${JSON.stringify(riferimento ?? null)}; })()`); } catch { /* resta quello di prima */ }
+    },
+    async togli(entityId) {
+      try { await evaluate(`(function() { delete ${mappa}[${safeString(entityId)}]; })()`); } catch { /* si pretendera' una richiesta in piu' */ }
+    },
+  };
+}
+
+const SEGNO_SPENTO = { leggi: async () => undefined, metti: async () => {}, togli: async () => {} };
+
+/** Il segno di default: quello vero solo col modello del tester vero, cosi' i test non toccano mai TradingView. */
+export const segnoPerDefault = (leggi) => (leggi === readDeepState ? segnoNellaPagina() : SEGNO_SPENTO);
+
+/**
+ * Il riferimento da superare per una versione caricata da una chiamata PRECEDENTE e mai provata;
+ * undefined = niente da provare. Si legge a pannello aperto e prima di cambiare contesto o input.
+ *
+ * Il riferimento si aggiorna alla richiesta di adesso in tre casi: non si era potuto leggere al carico;
+ * l'ultima richiesta e' un rifiuto (altrimenti il rifiuto vecchio fermerebbe ogni rilancio prima ancora di
+ * riprovare); il contatore e' ripartito (modello del tester ricreato), e allora conta qualunque richiesta.
+ */
+export async function versioneDaProvare({ entity_id, segno, readDeepState: leggi, sleep, now, timeoutMs }) {
+  const segnato = await segno.leggi(entity_id);
+  if (segnato === undefined) return undefined;
+  const ora = await riferimentoRichiesta({ readDeepState: leggi, sleep, now, timeoutMs });
+  if (ora === null) return segnato;
+  if (segnato === null) {
+    // Scritto subito: dopo un fermo, un ricalcolo fatto a mano deve bastare.
+    await segno.metti(entity_id, ora);
+    return ora;
+  }
+  if (ora < segnato) return 0;
+  let s = null;
+  try { s = await leggi(); } catch { /* vale il segno */ }
+  return s?.status === 3 && ora > segnato ? ora : segnato;
+}
+
 /** Perche' il report non c'e' e cosa fare, in parole, per un `motivo` di `sincronizzaReport`. */
 export function spiegaReportMancante(motivo) {
   if (motivo === 'richiesta_non_partita') {
@@ -309,7 +373,7 @@ export function spiegaReportMancante(motivo) {
     timeout: 'il report del backtest esteso non è arrivato in tempo',
     banner_persistente: 'TradingView continua a dare il report per obsoleto anche dopo averlo aggiornato',
   }[motivo] ?? `il report del backtest esteso non è arrivato (${motivo})`;
-  return { cosa, rimedio: 'Controlla il tester su TradingView' };
+  return { cosa, rimedio: 'Nel Tester di strategia aspetta che il calcolo finisca e, se c\'è, premi "Aggiorna report"' };
 }
 
 /**

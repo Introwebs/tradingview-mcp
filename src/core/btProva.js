@@ -8,7 +8,7 @@
  * sempre. Il corpo di `misuraProva` e' quello del ciclo di grindSession, spostato senza riscriverlo.
  */
 import { rischioDalReportDelPeriodo } from './btPanel.js';
-import { sincronizzaReport, riferimentoRichiesta, sincronizzaDopoVersione } from './btDeep.js';
+import { sincronizzaReport, riferimentoRichiesta, sincronizzaDopoVersione, versioneDaProvare, segnoPerDefault } from './btDeep.js';
 import { readbackMatches } from './btChart.js';
 import { checkImpliedRate, checkControlRun, resolveInputKeys } from './btCost.js';
 import { fingerprint, detectAnomaly } from './btMetrics.js';
@@ -316,7 +316,7 @@ export async function misuraProva(run, amb) {
     setInputs, readInputValues, readReportFor, readStrategyLoading, readStudyStatus, readCommissionFor,
     setSymbol, setTimeframe, getChartState, setCustomPeriod, readTestPeriod, readPanelMetrics,
     readPeriodReport, ensureTesterPanel, aggiornaReportSeObsoleto, attendiReportAggiornato,
-    readDeepState, reportObsoleto, sleep, now,
+    readDeepState, reportObsoleto, segnoReport = segnoPerDefault(readDeepState), sleep, now,
   } = deps;
   const { recalc_timeout_ms, recalc_stable_checks, recalc_step_ms, recalc_start_grace_ms } = opzioni;
 
@@ -365,14 +365,21 @@ export async function misuraProva(run, amb) {
 
   // PRIMA il contesto (symbol, timeframe, periodo), POI gli input: cambiare symbol o timeframe
   // ricarica la serie e farebbe ripartire il calcolo dopo il set, falsando l'attesa.
+  //
+  // Una versione caricata e mai provata, in questa chiamata (`stato`) o in una precedente fermata prima
+  // del report (il segno nella pagina): vedi btDeep.js.
+  const rifVersione = stato.richiestaPrimaDellaVersione !== undefined
+    ? stato.richiestaPrimaDellaVersione
+    : await versioneDaProvare({ entity_id, segno: segnoReport, readDeepState, sleep, now, timeoutMs: Math.max(recalc_timeout_ms, 60000) });
   const reqPrimaDelContesto = await richiestaCorrente();
   const { problemi, periodo, contestoCambiato } = await applicaContestoRun(run, ctxRun);
   // Una versione appena caricata vale come un cambio di contesto: il pannello non dice di quale studio
   // sono i numeri, quindi serve una richiesta piu' recente di quella letta prima di caricarla. Vale per
-  // la sola prova dopo il carico. Se e' cambiato anche il contesto, conta il riferimento piu' recente.
-  const versioneNuova = stato.richiestaPrimaDellaVersione !== undefined;
+  // la prova dopo il carico, e finche' una richiesta cosi' non e' atterrata. Se e' cambiato anche il
+  // contesto, conta il riferimento piu' recente.
+  const versioneNuova = rifVersione !== undefined;
   const ricalcoloAtteso = contestoCambiato || versioneNuova;
-  const daSuperare = contestoCambiato ? reqPrimaDelContesto : versioneNuova ? stato.richiestaPrimaDellaVersione : null;
+  const daSuperare = contestoCambiato ? reqPrimaDelContesto : versioneNuova ? rifVersione : null;
   stato.richiestaPrimaDellaVersione = undefined;
   cron.segna('contesto');
   if (problemi.length) return { uscita: 'contesto', problema: problemi[0] };
@@ -405,6 +412,10 @@ export async function misuraProva(run, amb) {
     : versioneNuova
       ? await sincronizzaDopoVersione({ sincronizza, aggiornaReport: aggiornaReportSeObsoleto, richiestaDopo: daSuperare })
       : await sincronizza({ richiestaDopo: daSuperare });
+  if (versioneNuova && sincPrima.attuale === 'provato') await segnoReport.togli(entity_id);
+  // Senza richieste da contare (modello non leggibile al carico, tester non in esteso) valgono le attese
+  // di prima: il segno si toglie a misura fatta, qui sotto.
+  const segnoAllaFine = versioneNuova && (rifVersione === null || (sincPrima.disponibile && !sincPrima.deep));
   if (sincPrima.disponibile && sincPrima.deep) {
     if (!sincPrima.ok) { cron.segna('baseline'); return { uscita: 'report_prima', sinc: sincPrima }; }
     if (sincPrima.click > 0) await nota(`run ${run.id}: report obsoleto all'inizio della run, aggiornato prima della baseline`);
@@ -665,6 +676,7 @@ export async function misuraProva(run, amb) {
     } catch { /* guardia, non oracolo */ }
     if (rottaOra) return { uscita: 'studio_rotto', errore: rottaOra };
 
+    if (segnoAllaFine) await segnoReport.togli(entity_id);
     // Il conteggio delle prove di fila a zero trade, e lo stop che ne segue, sono di chi chiama.
     stato.prevFp = fingerprint(results.metrics);
     return { uscita: 'zero_trade', anomaly, results };
@@ -731,6 +743,7 @@ export async function misuraProva(run, amb) {
     ? { ...results.metrics, sharpe_ratio: rischio.sharpe, sortino_ratio: rischio.sortino }
     : results.metrics;
   cron.segna('periodo');
+  if (segnoAllaFine) await segnoReport.togli(entity_id);
 
   return { uscita: 'misurata', results, metricheFinali, actual, periodo, periodoFinale, rischio, avviso, costo, verificaCosto };
 }

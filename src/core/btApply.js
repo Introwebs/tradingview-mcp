@@ -21,7 +21,9 @@ import {
   attendiReportAggiornato as realAttendiReport, aggiornaReportSeObsoleto as realAggiornaReportSeObsoleto,
   reportObsoleto as realReportObsoleto,
 } from './btPanel.js';
-import { readDeepState as realReadDeepState, sincronizzaReport, riferimentoRichiesta } from './btDeep.js';
+import {
+  readDeepState as realReadDeepState, sincronizzaReport, riferimentoRichiesta, segnoPerDefault, versioneDaProvare,
+} from './btDeep.js';
 import {
   readInputsInfo as realReadInputsInfo, readInputValues as realReadInputValues,
   readReportFor as realReadReportFor, readStrategyLoading as realReadStrategyLoading,
@@ -127,6 +129,7 @@ export async function applyBacktest(opts, deps = {}) {
     readReportFor = realReadReportFor, readPanelMetrics = realReadPanelMetrics,
     readStudyStatus = realReadStudyStatus, ensureVisibleFor = realEnsureVisibleFor, sleep = realSleep,
     readDeepState = realReadDeepState, reportObsoleto = realReportObsoleto, now = () => performance.now(),
+    segnoReport = segnoPerDefault(readDeepState),
     verificaVersione = realVerificaVersione, caricaVersione = realCaricaVersione,
   } = deps;
   if (!backtest_id) throw new Error('backtest_id è obbligatorio');
@@ -166,14 +169,14 @@ export async function applyBacktest(opts, deps = {}) {
   // Replicare la 1.6.0 su un grafico con la 1.7.0 ha corrotto la strategia (#1855, 21/12/2026). Si
   // confronta il codice e, se e' un altro, si mette la versione salvata giusta: da qui in poi vale il
   // SUO id. Codice non leggibile o piattaforma senza `project_version`: restano i controlli sotto.
-  let richiestaPrimaDellaVersione; // definita solo se si carica una versione; null = non leggibile
+  let richiestaPrimaDellaVersione; // definita solo se c'e' una versione caricata da provare; null = non leggibile
   if (bt.project_version?.id) {
     // Il riferimento sta nel pannello del tester: chiuso, non si leggerebbe, e dopo il carico non ci
     // sarebbe modo di pretendere un report nuovo. Se non si apre lo dice il controllo piu' sotto.
     try { await preparaTradingView(); } catch { /* idem */ }
     const richiesta = await richiestaCorrente();
     const v = await portaVersione(
-      { entity_id, versione: bt.project_version, soggetto: 'Il backtest è' },
+      { entity_id, versione: bt.project_version, soggetto: 'Il backtest è', riferimento: richiesta },
       { api, nota, verificaVersione, caricaVersione },
     );
     if (v.errore) return fail('version_mismatch', v.errore);
@@ -239,6 +242,15 @@ export async function applyBacktest(opts, deps = {}) {
   }
   if (pronto.nota) await nota(pronto.nota);
 
+  // Caricata da una chiamata precedente che si e' fermata prima del report: vale come caricata adesso.
+  if (richiestaPrimaDellaVersione === undefined) {
+    richiestaPrimaDellaVersione = await versioneDaProvare({ entity_id, segno: segnoReport, readDeepState, sleep, now, timeoutMs: Math.max(recalc_timeout_ms, 60000) });
+  }
+  if (richiestaPrimaDellaVersione !== undefined && piano.properties === 0) {
+    const avvisoProprieta = 'Nessuna Proprietà del backtest da applicare: la versione appena caricata usa quelle scritte nel codice (capitale, commissioni, size), quindi i numeri possono non tornare';
+    sullaVersione = { ...sullaVersione, properties_warning: avvisoProprieta };
+    await nota(avvisoProprieta);
+  }
   const reqPrimaDelContesto = await richiestaCorrente();
   const contesto = await applicaContestoRun(
     { symbol: bt.symbol, timeframe: bt.timeframe, period_start: bt.period_start, period_end: bt.period_end },
@@ -265,6 +277,9 @@ export async function applyBacktest(opts, deps = {}) {
     : versioneNuova
       ? await sincronizzaDopoVersione({ sincronizza, aggiornaReport: aggiornaReportSeObsoleto, richiestaDopo: daSuperare })
       : await sincronizza({ richiestaDopo: daSuperare });
+  if (versioneNuova && sincPrima.attuale === 'provato') await segnoReport.togli(entity_id);
+  // Senza richieste da contare il segno si toglie a misura fatta, come in btProva.js.
+  const segnoAllaFine = versioneNuova && (richiestaPrimaDellaVersione === null || (sincPrima.disponibile && !sincPrima.deep));
   if (sincPrima.disponibile && sincPrima.deep) {
     if (!sincPrima.ok) return fail(...reportNonArrivato(sincPrima), appliedSoFar());
     // Contesto cambiato ma nessun ricalcolo fatto ne' chiesto: non c'e' prova, resta il rinfresco di prima.
@@ -388,6 +403,7 @@ export async function applyBacktest(opts, deps = {}) {
   if (!results || results.success === false) {
     return fail('metrics_unreadable', results?.error || 'metriche non leggibili', appliedSoFar());
   }
+  if (segnoAllaFine) await segnoReport.togli(entity_id);
 
   const actual = await readInputValues(entity_id);
   if (!Object.keys(actual).length) return fail('inputs_unreadable', INPUT_ILLEGGIBILI, appliedSoFar());

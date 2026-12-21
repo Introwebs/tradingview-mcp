@@ -5,6 +5,7 @@ import {
   normalizzaCodice, verificaVersione, caricaVersione, portaVersione, controllaVersione,
 } from '../src/core/btVersione.js';
 import { makeApi } from '../src/core/pinealgos.js';
+import { segnoNellaPagina } from '../src/core/btDeep.js';
 
 const ID = 'USER;abc123';
 const V16 = '//@version=6\nstrategy("S")\nplot(close)\n';
@@ -17,20 +18,21 @@ const V17 = '//@version=6\nstrategy("S")\nx = input.bool(true, "Breakeven")\nplo
 function pagina({
   salvate = { '1.0': 'vecchio', '2.0': V16, '3.0': V17 }, inserisci = 'giusta', facade = 'ok', caricamenti = 2, listaOk = true,
   suGrafico = [{ id: 'old', script_id: ID, ver: '3.0' }], togliVecchio = true, dopoAttese = 0, stato = null,
-  statoVecchio = null, valoriVecchio = null, proprietaNuovo = 'pyramiding', dopoTolto = null,
+  statoVecchio = null, valoriVecchio = null, proprietaNuovo = 'pyramiding', dopoTolto = null, defval = null,
 } = {}) {
   const visto = { get: [], inserite: [], tolti: [] };
   const crea = ({ id, script_id, ver, nome = 'S', strategia = true }) => {
     let resta = caricamenti;
     let piramide = id === 'old' ? 5 : 1;
+    let rr = 2;
     const st = {
       id: () => id,
-      metaInfo: () => ({ scriptIdPart: script_id, description: nome, pine: ver ? { version: ver } : undefined }),
+      metaInfo: () => ({ scriptIdPart: script_id, description: nome, pine: ver ? { version: ver } : undefined, inputs: defval === null ? undefined : [{ id: 'in_0', type: 'float', defval }, { id: 'in_1', type: 'integer', defval: 9 }] }),
       isLoading: () => { if (resta > 0) { resta -= 1; return true; } return false; },
       status: () => (id === 'old' && statoVecchio ? { type: 3, errorDescription: { error: statoVecchio } } : stato && id !== 'old' ? { type: 3, errorDescription: { error: stato } } : { type: 0 }),
       getInputsInfo: () => [{ id: 'in_0', name: 'RR', type: 'float', group: 'G' }, { id: 'in_1', name: id === 'old' ? 'pyramiding' : proprietaNuovo, type: 'integer' }],
-      getInputValues: () => (id === 'old' && valoriVecchio) || [{ id: 'in_0', value: 2 }, { id: 'in_1', value: piramide }],
-      imposta: (v) => { piramide = v; },
+      getInputValues: () => (id === 'old' && valoriVecchio) || [{ id: 'in_0', value: rr }, { id: 'in_1', value: piramide }],
+      imposta: (v) => { piramide = v; }, impostaRR: (v) => { rr = v; },
       ...(strategia && { reportData: () => null }),
     };
     st._study = st;
@@ -350,4 +352,90 @@ test('Proprieta leggibili ma tester fermo su Can t parse pine → non passano; c
     const r = await caricaVersione(CON_PROPRIETA, d);
     assert.deepEqual([r.ok, r.proprieta_default ?? false, scritti], [true, !passano, passano ? [{ in_1: 5 }] : []], error);
   }
+});
+
+test('normalizzaCodice: BOM, righe vuote e spazi in testa al testo non contano (la piattaforma li toglie)', () => {
+  assert.equal(normalizzaCodice('\uFEFF\u200B\r\n \n  //@version=6\n  b'), '//@version=6\n  b');
+  assert.notEqual(normalizzaCodice('a\n  b'), normalizzaCodice('a\nb'));
+});
+
+test('codice atteso: di un errore della piattaforma resta lo stato HTTP, non il corpo', async () => {
+  const api = { versionCode: async () => { throw new Error('GET /api/v1/versions/16 → HTTP 500: <!DOCTYPE html><html>pagina lunga</html>'); } };
+  const r = await verificaVersione({ entity_id: 'old', version_id: 16 }, { ...deps(pagina()), api });
+  assert.match(r.motivo, /HTTP 500$/);
+  assert.doesNotMatch(r.motivo, /DOCTYPE/);
+});
+
+test('rimedio a mano: in uno script nuovo, mai in quello della strategia', async () => {
+  const r = await portaVersione({ entity_id: 'old', versione: { id: 16, version_number: '1.6.0' }, soggetto: 'Il backtest è' }, {
+    verificaVersione: async () => ({ ok: false, script_id: ID, tv_version: '3.0' }), caricaVersione: async () => ({ ok: false, motivo: 'x' }),
+  });
+  assert.match(r.errore, /script nuovo.*sovrascri.*nome.*togli/);
+});
+
+// Il rimedio fa nascere uno script con un altro nome e un altro id: i controlli devono passare lo stesso.
+test('codice giusto in uno script con un altro id → la verifica passa', async () => {
+  const p = pagina({ suGrafico: [{ id: 'nuovo', script_id: 'USER;altro', ver: '1.0' }] });
+  const vero = deps(p);
+  const evaluate = async (e) => (e.includes('/get/') ? { source: V16 } : vero.evaluate(e));
+  assert.equal((await verificaVersione({ entity_id: 'nuovo', version_id: 16 }, { ...vero, evaluate })).ok, true);
+});
+
+test('il carico lascia nella pagina il segno del report da provare; si legge, si toglie, e una pagina nuova non lo ha', async () => {
+  for (const riferimento of [7, null]) {
+    const p = pagina();
+    const segno = segnoNellaPagina({ evaluate: p.evaluate });
+    assert.equal(await segno.leggi('new1'), undefined);
+    assert.equal((await caricaVersione({ ...CARICA, riferimento }, deps(p))).ok, true);
+    assert.equal(await segno.leggi('new1'), riferimento);
+    assert.equal(await segno.leggi('old'), undefined);
+    await segno.metti('new1', 9);
+    assert.equal(await segno.leggi('new1'), 9);
+    await segno.togli('new1');
+    assert.equal(await segno.leggi('new1'), undefined);
+  }
+  const giu = segnoNellaPagina({ evaluate: async () => { throw new Error('CDP'); } });
+  assert.equal(await giu.leggi('x'), undefined);
+  await giu.togli('x');
+});
+
+test('il segno c e anche se il cambio si interrompe a meta e la versione nuova resta', async () => {
+  const p = pagina({ dopoTolto: 'elenco giu' });
+  assert.equal((await caricaVersione({ ...CARICA, riferimento: 7 }, deps(p))).ok, false);
+  assert.equal(await segnoNellaPagina({ evaluate: p.evaluate }).leggi('new1'), 7);
+});
+
+test('input di logica diversi dai default del codice: si riportano ai default, o si dice quali; con bt_apply non si guardano', async () => {
+  const prova = async (opz, carica, { applica = true } = {}) => {
+    const p = pagina(opz);
+    const d = deps(p);
+    const scritti = [];
+    d.setInputs = async ({ entity_id, inputs }) => {
+      scritti.push(inputs);
+      const s = p.chart.getStudyById(entity_id);
+      if ('in_1' in inputs) s.imposta(inputs.in_1);
+      if ('in_0' in inputs && applica) s.impostaRR(inputs.in_0);
+      return { missing: [] };
+    };
+    return { r: await caricaVersione(carica, d), scritti };
+  };
+  const ok = await prova({ defval: 3 }, CON_PROPRIETA);
+  assert.deepEqual([ok.r.ok, ok.r.input_diversi, ok.scritti], [true, undefined, [{ in_1: 5 }, { in_0: 3 }]], JSON.stringify(ok));
+  const uguali = await prova({ defval: 2 }, CON_PROPRIETA);
+  assert.deepEqual([uguali.r.ok, uguali.scritti], [true, [{ in_1: 5 }]]);
+  const no = await prova({ defval: 3 }, CON_PROPRIETA, { applica: false });
+  assert.deepEqual([no.r.ok, no.r.input_diversi], [true, ['RR']]);
+  // Un default di un altro tipo non si scrive: romperebbe lo studio.
+  const tipo = await prova({ defval: 'alto' }, CON_PROPRIETA);
+  assert.deepEqual([tipo.r.ok, tipo.r.input_diversi, tipo.scritti], [true, ['RR'], [{ in_1: 5 }]]);
+  const apply = await prova({ defval: 3 }, CARICA);
+  assert.deepEqual([apply.r.ok, 'input_diversi' in apply.r, apply.scritti], [true, false, []]);
+
+  const note = [];
+  const r = await portaVersione({ entity_id: 'old', versione: { id: 16, version_number: '1.6.0' }, soggetto: 'La misura è' }, {
+    nota: async (m) => { note.push(m); }, verificaVersione: async () => ({ ok: false, script_id: ID, tv_version: '3.0' }),
+    caricaVersione: async () => ({ ok: true, entity_id: 'new1', tv_version: '2.0', input_diversi: ['RR'] }),
+  });
+  assert.deepEqual(r.caricata.input_diversi, ['RR']);
+  assert.match(note.at(-1), /valori diversi da quelli del codice.*RR/);
 });

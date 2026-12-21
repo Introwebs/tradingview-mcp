@@ -646,3 +646,16 @@ test('finestra nascosta: window_hidden con il rimedio, senza toccare gli input',
   assert.match(out.error.detail, /primo piano/);
   assert.equal(seen.setInputs.length, 0);
 });
+
+test('versione caricata e nessuna Proprieta archiviata → avviso; con le Proprieta, o senza carico, niente', async () => {
+  const senza = { ...BT_VER, extra_metrics: {} };
+  for (const [bt, ok, atteso] of [[senza, false, true], [BT_VER, false, false], [senza, true, false]]) {
+    const { deps, seen } = makeDeps({ bt });
+    deps.verificaVersione = async () => ({ ok, script_id: 'USER;a', tv_version: '3.0' });
+    deps.caricaVersione = async () => ({ ok: true, entity_id: 'ent-2', tv_version: '2.0' });
+    const out = await applyBacktest({ backtest_id: 1056 }, deps);
+    assert.deepEqual([out.ok, 'properties_warning' in out], [true, atteso]);
+    assert.equal(/quelle scritte nel codice/.test(seen.progress.join('\n')), atteso);
+    if (atteso) assert.match(out.properties_warning, /Nessuna Proprietà.*quelle scritte nel codice/);
+  }
+});

@@ -26,7 +26,7 @@ import {
   readPeriodReport as realReadPeriodReport,
   reportObsoleto as realReportObsoleto,
 } from './btPanel.js';
-import { readDeepState as realReadDeepState, riferimentoRichiesta, rimedioRifiutoTv, spiegaReportMancante } from './btDeep.js';
+import { readDeepState as realReadDeepState, segnoPerDefault, riferimentoRichiesta, rimedioRifiutoTv, spiegaReportMancante } from './btDeep.js';
 import {
   readInputsInfo as realReadInputsInfo,
   readInputValues as realReadInputValues,
@@ -113,6 +113,7 @@ export async function grindSession(opts, deps = {}) {
     attendiReportAggiornato = realAttendiReport,
     readDeepState = realReadDeepState,
     reportObsoleto = realReportObsoleto,
+    segnoReport = segnoPerDefault(readDeepState),
     setPanelMaximized = realSetPanelMaximized,
     verificaVersione = realVerificaVersione,
     caricaVersione = realCaricaVersione,
@@ -231,7 +232,7 @@ export async function grindSession(opts, deps = {}) {
       setInputs, readInputValues, readReportFor, readStrategyLoading, readStudyStatus, readCommissionFor,
       setSymbol, setTimeframe, getChartState, setCustomPeriod, readTestPeriod, readPanelMetrics,
       readPeriodReport, ensureTesterPanel, aggiornaReportSeObsoleto, attendiReportAggiornato,
-      readDeepState, reportObsoleto, sleep, now,
+      readDeepState, reportObsoleto, segnoReport, sleep, now,
     },
     opzioni: { recalc_timeout_ms, recalc_stable_checks, recalc_step_ms, recalc_start_grace_ms },
     leggiPadre: (id) => api.getBacktest(id),
@@ -258,6 +259,7 @@ export async function grindSession(opts, deps = {}) {
           `La run ${run.id} resta in coda e niente è stato misurato`,
           ' e gli input che la configurazione della run non elenca, poi rilancia',
         ) : null,
+        riferimento: richiesta,
       },
       { api, nota: (m) => api.progress(command_id, m), verificaVersione, caricaVersione },
     );

@@ -27,7 +27,7 @@ import {
   readPeriodReport as realReadPeriodReport,
   reportObsoleto as realReportObsoleto,
 } from './btPanel.js';
-import { readDeepState as realReadDeepState, rimedioRifiutoTv, spiegaReportMancante } from './btDeep.js';
+import { readDeepState as realReadDeepState, segnoPerDefault, rimedioRifiutoTv, spiegaReportMancante } from './btDeep.js';
 import {
   readInputsInfo as realReadInputsInfo,
   readInputValues as realReadInputValues,
@@ -219,6 +219,7 @@ export async function eseguiFase(opts, deps = {}) {
     attendiReportAggiornato = realAttendiReport,
     readDeepState = realReadDeepState,
     reportObsoleto = realReportObsoleto,
+    segnoReport = segnoPerDefault(readDeepState),
     registro = creaRegistro(),
     verificaVersione = realVerificaVersione,
     sleep = realSleep,
@@ -563,7 +564,7 @@ export async function eseguiFase(opts, deps = {}) {
         setInputs, readInputValues, readReportFor, readStrategyLoading, readStudyStatus, readCommissionFor,
         setSymbol, setTimeframe, getChartState, setCustomPeriod, readTestPeriod, readPanelMetrics,
         readPeriodReport, ensureTesterPanel, aggiornaReportSeObsoleto, attendiReportAggiornato,
-        readDeepState, reportObsoleto, sleep, now,
+        readDeepState, reportObsoleto, segnoReport, sleep, now,
       },
       opzioni: { recalc_timeout_ms, recalc_stable_checks, recalc_step_ms, recalc_start_grace_ms },
       // Una prova di fase non e' mai una variante di costo.

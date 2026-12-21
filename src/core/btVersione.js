@@ -13,7 +13,7 @@ import { setInputs as realSetInputs } from './indicators.js';
 import { readInputsInfo, readInputValues, readStrategyLoading, readStudyStatus, readbackMatches } from './btChart.js';
 import { classifyInputs } from './btInputs.js';
 import { resolveInputKeys } from './btCost.js';
-import { readDeepState as realReadDeepState, studioCorrotto } from './btDeep.js';
+import { readDeepState as realReadDeepState, studioCorrotto, SEGNO_REPORT } from './btDeep.js';
 
 const CHART_API = 'window.TradingViewApi._activeChartWidgetWV.value()';
 const FACADE = 'https://pine-facade.tradingview.com/pine-facade';
@@ -22,9 +22,13 @@ const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Una lettura per versione: oltre le ultime 50 si smette di cercare.
 const MAX_VERSIONI = 50;
 
-/** Il codice a meno di a capo, spazi in fondo alle righe e righe vuote in coda. Il rientro conta. */
+/**
+ * Il codice a meno di a capo, spazi in fondo alle righe e tutto cio' che e' vuoto in testa e in coda al
+ * testo (BOM compreso): la piattaforma lo taglia quando riceve il codice (TrimStrings), TradingView no.
+ * Il rientro delle altre righe conta.
+ */
 export function normalizzaCodice(s) {
-  return String(s ?? '').replace(/\r\n/g, '\n').split('\n').map((r) => r.trimEnd()).join('\n').replace(/\n+$/, '');
+  return String(s ?? '').replace(/^[\s\uFEFF\u200B]+/, '').replace(/\r\n/g, '\n').split('\n').map((r) => r.trimEnd()).join('\n').replace(/\n+$/, '');
 }
 
 // ── Letture e azioni nella pagina ────────────────────────────────────────────────────────────────
@@ -114,8 +118,12 @@ async function togliStudio(entityId, evaluate) {
   } catch { /* si rilegge */ }
 }
 
-/** `insertStudy` con la versione. Oltre `timeoutMs` si rinuncia: uno studio arrivato tardi si toglie da solo. */
-async function inserisciStudio(scriptId, versione, evaluate, timeoutMs) {
+/**
+ * `insertStudy` con la versione. Oltre `timeoutMs` si rinuncia: uno studio arrivato tardi si toglie da solo.
+ * Insieme allo studio nasce il segno «report da provare» (btDeep.js), col riferimento letto prima: messo
+ * qui, resta anche se dopo si interrompe qualcosa.
+ */
+async function inserisciStudio(scriptId, versione, riferimento, evaluate, timeoutMs) {
   try {
     return await evaluate(`
       new Promise(function(res) {
@@ -129,6 +137,7 @@ async function inserisciStudio(scriptId, versione, evaluate, timeoutMs) {
             .then(function(s) {
               var id = s ? (typeof s.id === 'function' ? s.id() : s.id) : null;
               if (finito) { if (id) { try { chart.removeEntity(id); } catch (e) {} } return; }
+              if (id) { (window.${SEGNO_REPORT} = window.${SEGNO_REPORT} || {})[id] = ${JSON.stringify(riferimento ?? null)}; }
               chiudi(id ? { id: id } : { motivo: 'la strategia non è stata aggiunta' });
             })
             .catch(function(e) { chiudi({ motivo: String((e && e.message) || e) }); });
@@ -174,6 +183,41 @@ async function leggiProprieta(entityId, evaluate) {
   };
 }
 
+/**
+ * Riporta gli input di logica ai default del codice (`metaInfo().inputs[].defval`): i default salvati
+ * dall'utente su TradingView possono essere altri. Si scrive solo un valore dello stesso tipo di quello
+ * che c'e'; i colori mai. Torna i nomi di quelli rimasti diversi.
+ */
+async function riportaAiDefault(entityId, { evaluate, setInputs, attesa }) {
+  const def = await evaluate(`
+    (function() {
+      try {
+        var out = {};
+        (${CHART_API}.getStudyById(${safeString(entityId)})._study.metaInfo().inputs || []).forEach(function(i) {
+          if (!i || !/^in_\\d+$/.test(i.id) || i.defval === undefined || i.defval === null) return;
+          if (typeof i.defval === 'object' || (typeof i.defval === 'string' && i.defval.length > 500)) return;
+          out[i.id] = i.defval;
+        });
+        return out;
+      } catch (e) { return {}; }
+    })()
+  `) || {};
+  const { logic } = classifyInputs(await readInputsInfo(entityId, { evaluate }));
+  const diversi = async () => {
+    const valori = await readInputValues(entityId, { evaluate });
+    return logic.filter((i) => i.type !== 'color' && i.id in def && valori[i.id] != null
+      && !readbackMatches({ [i.id]: def[i.id] }, valori)).map((i) => ({ ...i, stessoTipo: typeof valori[i.id] === typeof def[i.id] }));
+  };
+  const prima = await diversi();
+  const daScrivere = prima.filter((i) => i.stessoTipo);
+  if (!daScrivere.length) return prima.map((i) => i.name);
+  try {
+    await setInputs({ entity_id: entityId, inputs: Object.fromEntries(daScrivere.map((i) => [i.id, def[i.id]])) });
+  } catch { return prima.map((i) => i.name); }
+  await attendiCaricamento(entityId, attesa);
+  return (await diversi()).map((i) => i.name);
+}
+
 // ── Verifica ─────────────────────────────────────────────────────────────────────────────────────
 
 /** Il codice della versione sulla piattaforma: `{ code, version_number, motivo }`, mai un'eccezione. */
@@ -184,7 +228,9 @@ async function codiceAtteso(versionId, api) {
     const code = normalizzaCodice(r?.code) || null;
     return { code, version_number: r?.version_number ?? null, motivo: code ? null : (r?.motivo || 'il codice sulla piattaforma è vuoto') };
   } catch (e) {
-    return { code: null, version_number: null, motivo: `la piattaforma non ha dato il codice: ${e.message}` };
+    // Del rifiuto basta lo stato: il messaggio porta con se' il corpo intero della risposta.
+    const http = /HTTP \d+/.exec(e.message)?.[0];
+    return { code: null, version_number: null, motivo: `la piattaforma non ha dato il codice: ${http ?? String(e.message).slice(0, 160)}` };
   }
 }
 
@@ -252,16 +298,20 @@ async function cercaVersione(scriptId, code, evaluate) {
 /**
  * Mette sul grafico la versione salvata che ha il codice di `version_id`, al posto di `entity_id`.
  * La vecchia si toglie solo quando la nuova e' provata: a ogni guasto si toglie la nuova e la
- * vecchia resta. Lo studio nuovo ha un id NUOVO e parte dai default del codice.
+ * vecchia resta. Lo studio nuovo ha un id NUOVO e parte dai default.
  *
  * `mantieni_proprieta`: le Proprieta' (capitale, commissioni, size…) dello studio vecchio passano al
  * nuovo. Serve a chi non le scrive da se': `bt_grind` misura con quelle che trova sul grafico. Passano
  * tutte o non si carica. Da uno studio in errore non passano mai: possono leggersi e essere sbagliate
  * (visto dal vivo: capitale 1, commissione 2). Restano quelle del codice, con `proprieta_default`.
+ * Nello stesso caso si controllano anche gli input di logica (`riportaAiDefault`): quelli rimasti diversi
+ * dal codice tornano in `input_diversi`. bt_apply li scrive da se', quindi li' non si guardano.
  *
- * @returns {Promise<{ok: true, entity_id, script_id, tv_version, version_number, proprieta_default?} | {ok: false, motivo}>}
+ * `riferimento`: la richiesta di backtest letta prima del carico, per il segno «report da provare».
+ *
+ * @returns {Promise<{ok: true, entity_id, script_id, tv_version, version_number, proprieta_default?, input_diversi?} | {ok: false, motivo}>}
  */
-export async function caricaVersione({ script_id, version_id, entity_id, mantieni_proprieta = false }, deps = {}) {
+export async function caricaVersione({ script_id, version_id, entity_id, mantieni_proprieta = false, riferimento = null }, deps = {}) {
   const {
     api, evaluate = realEvaluate, setInputs = realSetInputs, sleep = realSleep, now = () => performance.now(),
     timeoutMs = 45000, readDeepState = () => realReadDeepState({ evaluate }),
@@ -309,6 +359,7 @@ export async function caricaVersione({ script_id, version_id, entity_id, mantien
   };
 
   let proprietaDefault = false;
+  let inputDiversi = [];
   try {
     let proprieta = null;
     if (mantieni_proprieta) {
@@ -325,7 +376,7 @@ export async function caricaVersione({ script_id, version_id, entity_id, mantien
       }
     }
 
-    const ins = await inserisciStudio(script_id, versione, evaluate, timeoutMs);
+    const ins = await inserisciStudio(script_id, versione, riferimento, evaluate, timeoutMs);
     if (!ins.id) return await annulla(`TradingView non ha caricato la versione ${versione} (${ins.motivo})`);
     nuovo = ins.id;
 
@@ -349,6 +400,7 @@ export async function caricaVersione({ script_id, version_id, entity_id, mantien
         }
       }
     }
+    if (mantieni_proprieta) inputDiversi = await riportaAiDefault(nuovo, { evaluate, setInputs, attesa });
     const stato = await readStudyStatus(nuovo, { evaluate });
     if (!stato.ok) return await annulla(`la versione ${versione} è in errore su TradingView: "${stato.error || 'errore di runtime'}"`);
 
@@ -369,13 +421,18 @@ export async function caricaVersione({ script_id, version_id, entity_id, mantien
   return {
     ok: true, entity_id: nuovo, script_id, tv_version: versione, version_number: atteso.version_number,
     ...(proprietaDefault && { proprieta_default: true }),
+    ...(inputDiversi.length && { input_diversi: inputDiversi }),
   };
 }
 
 // ── Il passo comune di bt_apply e bt_grind ───────────────────────────────────────────────────────
 
-/** I passi a mano quando la versione giusta non si riesce a mettere. */
-export const rimedioVersione = (numero) => `Cosa fare: apri la ${numero} nella pagina della strategia su Pine Algos e copiane il codice; su TradingView incollalo nell'Editor Pine e aggiungilo al grafico, poi togli la strategia che c'è adesso`;
+/**
+ * I passi a mano quando la versione giusta non si riesce a mettere. In uno script NUOVO: incollare in
+ * quello della strategia lo sovrascriverebbe. Il nome dello script e' libero: i controlli guardano il
+ * codice, e la strategia si cerca col titolo scritto nel codice.
+ */
+export const rimedioVersione = (numero) => `Cosa fare: apri la ${numero} nella pagina della strategia su Pine Algos e copiane il codice; su TradingView crea uno script nuovo nell'Editor Pine, incollalo lì e aggiungilo al grafico (non nello script della strategia, che verrebbe sovrascritto; il nome con cui lo salvi non conta), poi togli dal grafico la strategia che c'era prima`;
 
 export const avvisoNonVerificata = (numero, motivo) => `Non ho potuto verificare che sul grafico ci sia la ${numero} (${motivo || 'codice non leggibile'}): proseguo`;
 
@@ -393,11 +450,12 @@ export const fermoCampagna = (numero, esito, poi) => `La campagna è della ${num
  * Verifica la versione e, se sul grafico ce n'e' un'altra, mette quella giusta.
  *
  * @param {string} o.soggetto  chi pretende la versione, col verbo: «Il backtest è»
+ * @param {number|null} [o.riferimento]  la richiesta di backtest letta prima, per il report da provare
  * @param {string} [o.fermo]    solo verifica: con un altro codice non si carica niente e questo e' l'errore
  * @returns {Promise<{entity_id: string, avviso?: string, caricata?: object, errore?: string}>}
  *   `entity_id` e' quello da usare da qui in poi: cambia quando si carica una versione.
  */
-export async function portaVersione({ entity_id, versione, soggetto, mantieni_proprieta = false, fermo = null }, deps = {}) {
+export async function portaVersione({ entity_id, versione, soggetto, mantieni_proprieta = false, fermo = null, riferimento = null }, deps = {}) {
   const { api, nota = async () => {}, verificaVersione: verifica = verificaVersione, caricaVersione: carica = caricaVersione } = deps;
   const numero = versione.version_number;
   const v = await verifica({ entity_id, version_id: versione.id }, { api });
@@ -410,14 +468,15 @@ export async function portaVersione({ entity_id, versione, soggetto, mantieni_pr
   if (fermo) return { entity_id, errore: fermo };
   const diversa = `${soggetto} della ${numero}, sul grafico c'è un altro codice`;
   await nota(`${diversa}: cerco la ${numero} fra le versioni salvate su TradingView`);
-  const c = await carica({ script_id: v.script_id, version_id: versione.id, entity_id, mantieni_proprieta }, { api });
+  const c = await carica({ script_id: v.script_id, version_id: versione.id, entity_id, mantieni_proprieta, riferimento }, { api });
   if (!c.ok) {
     return { entity_id, errore: `${diversa}. Non sono riuscito a mettere la ${numero}: ${c.motivo}. ${rimedioVersione(numero)}; poi rilancia.` };
   }
   await nota(`Sul grafico adesso c'è la ${numero} (versione ${c.tv_version} su TradingView) al posto della versione ${v.tv_version}`
-    + (c.proprieta_default ? '. Quella di prima era in errore: le Proprietà (capitale, commissioni, size) sono quelle scritte nel codice, controllale' : ''));
+    + (c.proprieta_default ? '. Quella di prima era in errore: le Proprietà (capitale, commissioni, size) sono quelle scritte nel codice, controllale' : '')
+    + (c.input_diversi?.length ? `. Attenzione, questi input hanno valori diversi da quelli del codice: ${c.input_diversi.join(', ')}` : ''));
   return {
     entity_id: c.entity_id,
-    caricata: { version_number: numero, tv_version: c.tv_version, tv_version_prima: v.tv_version, entity_id: c.entity_id, ...(c.proprieta_default && { proprieta_default: true }) },
+    caricata: { version_number: numero, tv_version: c.tv_version, tv_version_prima: v.tv_version, entity_id: c.entity_id, ...(c.proprieta_default && { proprieta_default: true }), ...(c.input_diversi?.length && { input_diversi: c.input_diversi }) },
   };
 }
