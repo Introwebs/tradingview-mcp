@@ -1884,12 +1884,52 @@ test('una variante di costo non torna mai in coda: pending bloccherebbe il rilan
   assert.equal(out.stopped_reason.kind, 'period_not_applied');
 });
 
-test('rimettere in coda non riesce: resta la diagnosi vera, non un runtime_error', async () => {
-  const { deps, visto } = guastoPeriodo();
-  deps.api.reclaimRun = async () => { throw new Error('rete giu'); };
+test('rimettere in coda non riesce: si prova a segnarla fallita, la diagnosi resta quella vera', async () => {
+  // La piattaforma nuova rimette in coda da se' anche un `failed`: allora la riga lo dice.
+  for (const [risposta, inCoda] of [[{}, false], [{ data: { status: 'pending' } }, true]]) {
+    const { deps, visto } = guastoPeriodo();
+    deps.api.reclaimRun = async () => { throw new Error('HTTP 502'); };
+    deps.api.markFailed = async (id, motivo) => { visto.failed.push({ id, motivo }); return risposta; };
+    const out = await grindSession(GRIND, deps);
+    assert.equal(out.stopped_reason.kind, 'period_not_applied');
+    assert.deepEqual(visto.failed.map((f) => f.id), [1], 'una volta sola');
+    assert.match(visto.failed[0].motivo, /^period_not_applied: /);
+    assert.doesNotMatch(out.stopped_reason.detail, /rimasta in corso/);
+    assert.equal(out.rows.some((r) => /rimessa in coda/.test(r.error)), inCoda);
+  }
+});
+
+test('segnarla fallita non riesce: si riprova una volta', async () => {
+  const { deps } = guastoPeriodo({ attempts: 3 });
+  let volte = 0;
+  deps.api.markFailed = async () => { volte += 1; if (volte === 1) throw new Error('HTTP 502'); return {}; };
   const out = await grindSession(GRIND, deps);
+  assert.equal(volte, 2);
   assert.equal(out.stopped_reason.kind, 'period_not_applied');
-  assert.deepEqual(visto.failed, []);
+  assert.doesNotMatch(out.stopped_reason.detail, /rimasta in corso/);
+});
+
+test('la piattaforma non risponde mai: il fermo dice che la run e\' rimasta in corso', async () => {
+  for (const attempts of [0, 3]) {
+    const { deps } = guastoPeriodo({ attempts });
+    let volte = 0;
+    const giu = async () => { volte += 1; throw new Error('HTTP 502'); };
+    deps.api.reclaimRun = giu;
+    deps.api.markFailed = giu;
+    const out = await grindSession(GRIND, deps);
+    assert.equal(volte, 2, 'due chiamate e basta');
+    assert.equal(out.stopped_reason.kind, 'period_not_applied');
+    assert.match(out.stopped_reason.detail, /La run 1 e' rimasta in corso/);
+  }
+});
+
+test('anomalia e piattaforma che non risponde: stesso avviso', async () => {
+  const { deps } = makeDeps({ runs: [{ id: 1, symbol: 'EURUSD', timeframe: '15', input_set: { in_0: 7 } }], metricsSeq: [M()] });
+  deps.readInputValues = async () => ({ in_0: 1, in_40: 10000 });
+  deps.api.markFailed = async () => { throw new Error('HTTP 502'); };
+  const out = await grindSession(GRIND, deps);
+  assert.equal(out.stopped_reason.kind, 'readback_mismatch');
+  assert.match(out.stopped_reason.detail, /La run 1 e' rimasta in corso/);
 });
 
 test('stale_metrics torna in coda, readback_mismatch no: e\' la configurazione', async () => {

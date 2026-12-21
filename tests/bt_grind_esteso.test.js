@@ -214,6 +214,20 @@ test('stesso rifiuto al secondo tentativo della run: resta failed, non blocca la
   assert.equal(out.failed, 1, 'la run fallita si conta');
 });
 
+test('rifiuto e piattaforma che non risponde: il fermo dice che la run e\' rimasta in corso', async () => {
+  const tv = creaTesterFinto({ periodo: P1, inputs: BASE, durataMs: 3000 });
+  const { deps } = depsEsteso({ tv, runs: [run(1, 1, P4)] });
+  tv.rifiuta('not_allowed');
+  deps.api.reclaimRun = deps.api.markFailed = async () => { throw new Error('HTTP 502'); };
+
+  const out = await grindSession({ session_id: 36, entity_id: 'ent1' }, deps);
+
+  assert.equal(out.stopped_reason?.kind, 'deep_backtest_error');
+  assert.match(out.stopped_reason.detail, /La run 1 e' rimasta in corso/);
+  assert.doesNotMatch(out.stopped_reason.detail, /segnata fallita|prossimo grind/);
+  assert.equal(out.failed, 0);
+});
+
 test('rifiuto su una variante di costo: fallita subito, mai rimessa in coda', async () => {
   const tv = creaTesterFinto({ periodo: P1, inputs: BASE, durataMs: 3000 });
   const { deps, failed, reclaimed } = depsEsteso({ tv, runs: [run(1, 1, P4, { parent_backtest_id: 9 })] });

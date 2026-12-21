@@ -294,18 +294,24 @@ export async function grindSession(opts, deps = {}) {
   // Un guasto di TradingView non consuma la run: torna `pending` col motivo, finche' e' sotto il tetto
   // del suo codice (btErrori.js). Oltre il tetto, o se la colpa non e' dell'ambiente, resta `failed`.
   // Le varianti di costo mai: una variante `pending` blocca il rilancio sugli stessi $/lotto.
-  // Torna 'coda', 'fallita', o null se la piattaforma non ha risposto: allora la run resta `running` e
-  // la recupera il prossimo grind. Non lancia: la diagnosi vera e' lo stop di chi chiama.
+  // Se la chiamata non riesce si prova (o riprova) una volta `failed`: una run lasciata `running` blocca
+  // la sola misura, che non si riprende piu', mentre un `failed` la piattaforma lo rimette in coda con
+  // la stessa regola. Torna 'coda', 'fallita', o null se nessuna delle due e' passata: allora chi chiama
+  // aggiunge `rimastaInCorso` al fermo. Non lancia: la diagnosi vera e' lo stop di chi chiama.
   const rimettiOFallisci = async (run, kind, detail) => {
     const motivo = `${kind}: ${detail}`;
     const torna = classeErrore(kind) === 'ambiente' && !run.parent_backtest_id
       && (Number(run.attempts) || 0) < tettoTentativi(kind) && typeof api.reclaimRun === 'function';
+    const fallita = async () => ((await api.markFailed(run.id, motivo))?.data?.status === 'pending' ? 'coda' : 'fallita');
     try {
-      if (torna) await api.reclaimRun(run.id, `${motivo} — rimessa in coda`);
-      else await api.markFailed(run.id, motivo);
-    } catch { return null; }
-    return torna ? 'coda' : 'fallita';
+      if (!torna) return await fallita();
+      await api.reclaimRun(run.id, `${motivo} — rimessa in coda`);
+      return 'coda';
+    } catch {
+      try { return await fallita(); } catch { return null; }
+    }
   };
+  const rimastaInCorso = (run) => `La run ${run.id} e' rimasta in corso: la piattaforma non ha risposto e non si e' potuta aggiornare.`;
   const rigaInCoda = (run, kind, detail) => ({
     run_id: run.id, label: run.label ?? null, status: 'failed',
     error: `${`${kind}: ${detail}`.slice(0, 275)} (run rimessa in coda)`,
@@ -326,7 +332,7 @@ export async function grindSession(opts, deps = {}) {
     if (fine === 'fallita') failed++;
     const dove = fine === 'coda' ? `La run ${run.id} e' tornata in coda.`
       : fine === 'fallita' ? `La run ${run.id} e' segnata fallita con questo motivo.`
-        : `La run ${run.id} e' rimasta in corso (la piattaforma non ha risposto): torna in coda al prossimo grind.`;
+        : rimastaInCorso(run);
     stopped_reason = {
       kind,
       detail: `${cosa}: non c'e' un report da misurare e nessuna run e' stata registrata con numeri non suoi.`
@@ -438,8 +444,9 @@ export async function grindSession(opts, deps = {}) {
       switch (prova.uscita) {
         case 'contesto': {
           const a = prova.problema;
-          if (await rimettiOFallisci(run, a.kind, a.detail) === 'coda') rows.push(rigaInCoda(run, a.kind, a.detail));
-          stopped_reason = { ...a, run_id: run.id, label: run.label ?? null };
+          const fine = await rimettiOFallisci(run, a.kind, a.detail);
+          if (fine === 'coda') rows.push(rigaInCoda(run, a.kind, a.detail));
+          stopped_reason = { ...a, ...(!fine && { detail: `${a.detail}. ${rimastaInCorso(run)}` }), run_id: run.id, label: run.label ?? null };
           await api.progress(command_id, `⛔ run ${run.id}: ${a.kind} — mi fermo`);
           break ciclo;
         }
@@ -511,8 +518,9 @@ export async function grindSession(opts, deps = {}) {
           // failed col motivo reale, o torna in coda se il guasto e' di TradingView, e il controllo
           // torna al modello, che scala all'utente.
           const { anomaly } = prova;
-          if (await rimettiOFallisci(run, anomaly.kind, anomaly.detail) === 'coda') rows.push(rigaInCoda(run, anomaly.kind, anomaly.detail));
-          stopped_reason = { ...anomaly, run_id: run.id, label: run.label ?? null };
+          const fine = await rimettiOFallisci(run, anomaly.kind, anomaly.detail);
+          if (fine === 'coda') rows.push(rigaInCoda(run, anomaly.kind, anomaly.detail));
+          stopped_reason = { ...anomaly, ...(!fine && { detail: `${anomaly.detail}. ${rimastaInCorso(run)}` }), run_id: run.id, label: run.label ?? null };
           await api.progress(command_id, `⛔ run ${run.id}: ${anomaly.kind} — mi fermo`);
           break ciclo;
         }
