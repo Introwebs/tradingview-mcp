@@ -12,6 +12,7 @@
  * di fidarsi. Identita' con banner sparito anche dopo le riletture = legittima (C4); identita'
  * con banner ancora su = report mai ricalcolato, `stale_metrics`.
  */
+import { preparaPerDefault, erroreDiPreparazione } from './btPronto.js';
 import { setInputs as realSetInputs } from './indicators.js';
 import { setSymbol as realSetSymbol, setTimeframe as realSetTimeframe, getState as realGetState } from './chart.js';
 import { setCustomPeriod as realSetCustomPeriod, readTestPeriod as realReadTestPeriod } from './btPeriod.js';
@@ -120,6 +121,7 @@ export async function applyBacktest(opts, deps = {}) {
     getChartState = realGetState, readInputsInfo = realReadInputsInfo, readInputValues = realReadInputValues,
     setInputs = realSetInputs, setSymbol = realSetSymbol, setTimeframe = realSetTimeframe,
     setCustomPeriod = realSetCustomPeriod, readTestPeriod = realReadTestPeriod, ensureTesterPanel = realEnsureTesterPanel,
+    preparaTradingView = preparaPerDefault(ensureTesterPanel),
     attendiReportAggiornato = realAttendiReport, aggiornaReportSeObsoleto = realAggiornaReportSeObsoleto,
     readStrategyLoading = realReadStrategyLoading,
     readReportFor = realReadReportFor, readPanelMetrics = realReadPanelMetrics,
@@ -168,7 +170,7 @@ export async function applyBacktest(opts, deps = {}) {
   if (bt.project_version?.id) {
     // Il riferimento sta nel pannello del tester: chiuso, non si leggerebbe, e dopo il carico non ci
     // sarebbe modo di pretendere un report nuovo. Se non si apre lo dice il controllo piu' sotto.
-    try { await ensureTesterPanel(); } catch { /* idem */ }
+    try { await preparaTradingView(); } catch { /* idem */ }
     const richiesta = await richiestaCorrente();
     const v = await portaVersione(
       { entity_id, versione: bt.project_version, soggetto: 'Il backtest è' },
@@ -230,10 +232,12 @@ export async function applyBacktest(opts, deps = {}) {
   // apre solo dopo un cambio di symbol/timeframe: se il backtest e' gia' sul contesto del chart —
   // il caso piu' comune, e quello del #1009 il 2026-09-04 — non lo apriva nessuno e il periodo
   // falliva con "pulsante non presente". Il grind lo fa da sempre a inizio giro; qui mancava.
-  const pannello = await ensureTesterPanel();
-  if (!pannello?.ok) {
-    return fail('panel_not_open', `${pannello?.error || 'pannello Strategy Tester non pronto'}. Aprilo su TradingView (Strategy Tester, in basso) e rilancia: senza quel pannello il periodo di test non e' impostabile ne' leggibile.`);
+  const pronto = await preparaTradingView();
+  if (!pronto.ok) {
+    if (pronto.error.kind === 'window_hidden') return fail('window_hidden', pronto.error.detail);
+    return fail('panel_not_open', `${pronto.error.detail}. Aprilo su TradingView (Strategy Tester, in basso) e rilancia: senza quel pannello il periodo di test non e' impostabile ne' leggibile.`);
   }
+  if (pronto.nota) await nota(pronto.nota);
 
   const reqPrimaDelContesto = await richiestaCorrente();
   const contesto = await applicaContestoRun(

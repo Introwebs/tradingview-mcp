@@ -636,3 +636,13 @@ test('versione caricata e richiesta che tarda o non parte: metriche nuove o ferm
     assert.doesNotMatch(out.error.detail, /richiesta_non_partita/);
   }
 });
+
+test('finestra nascosta: window_hidden con il rimedio, senza toccare gli input', async () => {
+  const { deps, seen } = makeDeps();
+  deps.preparaTradingView = async () => ({ ok: false, error: { kind: 'window_hidden', detail: 'La finestra di TradingView è ridotta a icona o coperta. Portala in primo piano e rilancia.' } });
+  const out = await applyBacktest({ backtest_id: 1056 }, deps);
+  assert.equal(out.ok, false);
+  assert.equal(out.error.kind, 'window_hidden');
+  assert.match(out.error.detail, /primo piano/);
+  assert.equal(seen.setInputs.length, 0);
+});

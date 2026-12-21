@@ -101,13 +101,18 @@ export const FIND_IDENTITY = `
   })()
 `;
 
-// Save button state doubles as the dirty flag: TradingView tags it `saved-…`
-// when the buffer matches the cloud copy and `unsaved-…` when it does not.
-const FIND_DIRTY = `
+// Save button state doubles as the dirty flag: TradingView tags it `saved-…` when the buffer
+// matches the cloud copy and `unsaved-…` when it does not. Si confronta il PREFISSO del token di
+// classe: "unsaved-" contiene "saved-", e un indexOf lo dava sempre per pulito (verificato dal vivo).
+// true = modificato, false = pulito, null = bottone assente o classe sconosciuta (stato ignoto).
+export const FIND_DIRTY = `
   (function() {
     var b = document.querySelector('[data-qa-id="pine-script-save-button"]');
     if (!b) return null;
-    return b.className.indexOf('saved-') === -1;
+    var t = String(b.className || '').split(/\\s+/);
+    for (var i = 0; i < t.length; i++) if (t[i].indexOf('unsaved-') === 0) return true;
+    for (var j = 0; j < t.length; j++) if (t[j].indexOf('saved-') === 0) return false;
+    return null;
   })()
 `;
 

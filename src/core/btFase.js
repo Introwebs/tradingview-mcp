@@ -14,6 +14,7 @@
  * (btRegistro.js); se la consegna non arriva il file resta, e la chiamata successiva con `phase_id`
  * lo consegna PRIMA di eseguire altro, togliendo dall'elenco le prove gia' misurate.
  */
+import { preparaPerDefault, erroreDiPreparazione } from './btPronto.js';
 import { performance } from 'node:perf_hooks';
 import { setInputs as realSetInputs } from './indicators.js';
 import { creaCronometro } from './cronometro.js';
@@ -213,6 +214,7 @@ export async function eseguiFase(opts, deps = {}) {
     readPanelMetrics = realReadPanelMetrics,
     readPeriodReport = realReadPeriodReport,
     ensureTesterPanel = realEnsureTesterPanel,
+    preparaTradingView = preparaPerDefault(ensureTesterPanel),
     aggiornaReportSeObsoleto = realAggiornaReport,
     attendiReportAggiornato = realAttendiReport,
     readDeepState = realReadDeepState,
@@ -522,10 +524,12 @@ export async function eseguiFase(opts, deps = {}) {
   }
 
   // 4. Come grindSession: pannello, strategia visibile, studio non rotto, impronta di partenza.
-  const pannello = await ensureTesterPanel();
-  if (!pannello.ok) {
-    throw new Error(`${pannello.error || 'pannello Strategy Tester non pronto'}. Aprilo (ui_open_panel strategy-tester) e richiama bt_phase con phase_id ${esito.phase_id}: riparte dalle prove mancanti.`);
+  const pronto = await preparaTradingView();
+  if (!pronto.ok) {
+    if (pronto.error.kind === 'window_hidden') throw erroreDiPreparazione(pronto.error, `${pronto.error.detail} Richiama bt_phase con phase_id ${esito.phase_id}: riparte dalle prove mancanti.`);
+    throw erroreDiPreparazione(pronto.error, `${pronto.error.detail}. Aprilo (ui_open_panel strategy-tester) e richiama bt_phase con phase_id ${esito.phase_id}: riparte dalle prove mancanti.`);
   }
+  if (pronto.nota) await api.progress(command_id, pronto.nota);
   const vis = await ensureVisibleFor(entity_id);
   if (!vis.found) {
     throw new Error(`la strategia ${entity_id} non è fra le data source del chart: aprila e richiama bt_phase con phase_id ${esito.phase_id}.`);

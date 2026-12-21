@@ -12,6 +12,7 @@
  * Il modello resta nel giro dove serve davvero: decide la matrice prima, e riprende il
  * controllo appena compare un'anomalia (circuit breaker).
  */
+import { preparaPerDefault, erroreDiPreparazione } from './btPronto.js';
 import { setInputs as realSetInputs } from './indicators.js';
 import { creaCronometro, riassumi, FASI } from './cronometro.js';
 import { captureScreenshot as realCaptureScreenshot } from './capture.js';
@@ -106,6 +107,7 @@ export async function grindSession(opts, deps = {}) {
     readPanelMetrics = realReadPanelMetrics,
     readPeriodReport = realReadPeriodReport,
     ensureTesterPanel = realEnsureTesterPanel,
+    preparaTradingView = preparaPerDefault(ensureTesterPanel),
     aggiornaReportSeObsoleto = realAggiornaReport,
     attendiReportAggiornato = realAttendiReport,
     readDeepState = realReadDeepState,
@@ -176,10 +178,12 @@ export async function grindSession(opts, deps = {}) {
   // pulsante del periodo non esiste nemmeno. Partire lo stesso significa fallire alla run 1 con un
   // motivo che punta altrove — successo il 2026-08-11, due volte di fila. Meglio fermarsi qui,
   // dove il motivo e' ancora vero.
-  const pannello = await ensureTesterPanel();
-  if (!pannello.ok) {
-    throw new Error(`${pannello.error || 'pannello Strategy Tester non pronto'}. Aprilo (ui_open_panel strategy-tester) e rilancia: il grind riparte dalle run pending.`);
+  const pronto = await preparaTradingView();
+  if (!pronto.ok) {
+    if (pronto.error.kind === 'window_hidden') throw erroreDiPreparazione(pronto.error, `${pronto.error.detail} Il grind riparte dalle run pending.`);
+    throw erroreDiPreparazione(pronto.error, `${pronto.error.detail}. Aprilo (ui_open_panel strategy-tester) e rilancia: il grind riparte dalle run pending.`);
   }
+  if (pronto.nota) await api.progress(command_id, pronto.nota);
 
   const vis = await ensureVisibleFor(entity_id);
   if (!vis.found) {
