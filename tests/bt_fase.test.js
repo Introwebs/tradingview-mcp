@@ -551,3 +551,41 @@ test('se il grafico non si lascia rimettere a posto la fase non fallisce, e lo d
   assert.equal(out.chart_restored, false);
   assert.equal(b.visto.inviate.length, 1, 'le righe si consegnano lo stesso');
 });
+
+// --- La versione della campagna ------------------------------------------------------------------
+
+const CON_VERSIONE = { ...STATO, expected_version: { id: 16, version_number: '1.6.0' } };
+const seqVersione = [M(), M({ net_profit: 200 }), M({ net_profit: 300 }), M({ net_profit: 400 })];
+
+test('versione giusta: una sola verifica e la fase gira come sempre', async () => {
+  const b = banco({ stato: CON_VERSIONE, metricsSeq: seqVersione });
+  let n = 0;
+  b.deps.verificaVersione = async (a) => { n += 1; assert.deepEqual(a, { entity_id: 'ent1', version_id: 16 }); return { ok: true }; };
+  const out = await eseguiFase({ campaign_id: 3, type: 'management', trials: tre, entity_id: 'ent1' }, b.deps);
+  assert.deepEqual([n, out.executed, out.stopped_reason, 'version_warning' in out, b.visto.progress.length], [1, 3, null, false, 2]);
+});
+
+test('versione diversa: fermo prima di aprire la fase, il grafico non si tocca, col rimedio', async () => {
+  const b = banco({ stato: CON_VERSIONE, metricsSeq: seqVersione });
+  b.deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+  const out = await eseguiFase({ campaign_id: 3, type: 'management', trials: tre, entity_id: 'ent1' }, b.deps);
+  assert.equal(out.stopped_reason.kind, 'version_mismatch');
+  assert.match(out.stopped_reason.detail, /La campagna è della 1\.6\.0, sul grafico c'è un altro codice.*Cosa fare.*Proprietà/);
+  assert.deepEqual([b.visto.open.length, b.visto.inviate.length, b.chart.setInputsChiamate], [0, 0, 0]);
+  assert.match(b.visto.progress[0], /^⛔ Fase gestione: sul grafico c'è un'altra versione/);
+});
+
+test('versione non verificabile: avviso e la fase gira', async () => {
+  const b = banco({ stato: CON_VERSIONE, metricsSeq: seqVersione });
+  b.deps.verificaVersione = async () => ({ ok: null, motivo: 'TradingView non risponde' });
+  const out = await eseguiFase({ campaign_id: 3, type: 'management', trials: tre, entity_id: 'ent1' }, b.deps);
+  assert.equal(out.executed, 3);
+  assert.match(out.version_warning, /1\.6\.0.*TradingView non risponde/);
+  assert.equal(b.visto.progress[0], out.version_warning);
+});
+
+test('piattaforma senza expected_version: nessuna verifica', async () => {
+  const b = banco({ metricsSeq: seqVersione });
+  b.deps.verificaVersione = async () => { throw new Error('non deve essere chiamata'); };
+  assert.equal((await eseguiFase({ campaign_id: 3, type: 'management', trials: tre, entity_id: 'ent1' }, b.deps)).executed, 3);
+});

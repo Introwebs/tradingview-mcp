@@ -42,6 +42,7 @@ import { resolveCommissionIds, resolveStrategyEntity } from './btCost.js';
 import { toFinalizePayload, fingerprint } from './btMetrics.js';
 import { misuraProva, giornoISO, fpNotoO } from './btProva.js';
 import { risolviMappa, daApplicare } from './btMappa.js';
+import { portaVersione, verificaVersione as realVerificaVersione, caricaVersione as realCaricaVersione } from './btVersione.js';
 
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -110,6 +111,8 @@ export async function grindSession(opts, deps = {}) {
     readDeepState = realReadDeepState,
     reportObsoleto = realReportObsoleto,
     setPanelMaximized = realSetPanelMaximized,
+    verificaVersione = realVerificaVersione,
+    caricaVersione = realCaricaVersione,
     sleep = realSleep,
     now = () => performance.now(),
   } = deps;
@@ -129,13 +132,14 @@ export async function grindSession(opts, deps = {}) {
   }
   if (!entity_id) throw new Error('entity_id è obbligatorio (prendilo da chart_get_state, o passa strategy_name)');
 
-  // La mappa id→nome→tipo si legge UNA volta: non cambia tra le run della stessa strategia.
-  const info = await readInputsInfo(entity_id);
+  // La mappa id→nome→tipo si legge UNA volta: non cambia tra le run della stessa strategia (si rilegge
+  // solo se si carica un'altra versione, vedi `assicuraVersione`).
+  let info = await readInputsInfo(entity_id);
   if (!info.length) throw new Error(`nessun input leggibile per entity_id=${entity_id}: la strategia è sul chart?`);
 
   // Le due Proprieta' della commissione, trovate PER NOME: si usano solo per le run con
   // `cost_params`. Sulle altre run questa riga non ha effetti.
-  const idsCommissione = resolveCommissionIds(info);
+  let idsCommissione = resolveCommissionIds(info);
 
   // Con `run_ids` le run si leggono per id nell'ordine dato; senza, dalla coda `?next=1` come sempre.
   const codaPerId = Array.isArray(run_ids) ? [...run_ids] : null;
@@ -218,6 +222,37 @@ export async function grindSession(opts, deps = {}) {
     opzioni: { recalc_timeout_ms, recalc_stable_checks, recalc_step_ms, recalc_start_grace_ms },
     leggiPadre: (id) => api.getBacktest(id),
   };
+  // La versione che la run pretende (`expected_version`: sola misura e varianti di costo). Si verifica
+  // una volta per versione, prima di segnare la run e di qualunque input. Torna il fermo, o null.
+  let versioneVista = null;
+  let sullaVersione = {};
+  const assicuraVersione = async (run) => {
+    const versione = run.expected_version;
+    if (!versione?.id || versione.id === versioneVista) return null;
+    const v = await portaVersione(
+      // Il grind non scrive le Proprieta': misura con quelle del grafico, che la piattaforma ha gia'
+      // registrato come condizioni della misura. Un'altra versione deve portarsele dietro.
+      { entity_id, versione, soggetto: run.parent_backtest_id ? 'Il backtest è' : 'La misura è', mantieni_proprieta: true },
+      { api, nota: (m) => api.progress(command_id, m), verificaVersione, caricaVersione },
+    );
+    if (v.errore) return { kind: 'version_mismatch', detail: v.errore };
+    versioneVista = versione.id;
+    if (v.avviso) sullaVersione = { ...sullaVersione, version_warning: v.avviso };
+    if (!v.caricata) return null;
+
+    // Studio nuovo, id nuovo: tutto cio' che si era letto dal vecchio si rilegge.
+    sullaVersione = { ...sullaVersione, version_loaded: v.caricata };
+    entity_id = v.entity_id;
+    info = await readInputsInfo(entity_id);
+    idsCommissione = resolveCommissionIds(info);
+    Object.assign(amb, { entity_id, info, idsCommissione });
+    const tester = await ensureTesterPanel();
+    if (!tester.ok) return { kind: 'panel_not_open', detail: `${tester.error || 'pannello Strategy Tester non pronto'}. Aprilo su TradingView e rilancia.` };
+    await ensureVisibleFor(entity_id);
+    statoProva.prevFp = fpNotoO(null, (await readReportFor(entity_id))?.metrics);
+    statoProva.snapshotCommissione = null;
+    return null;
+  };
   // Una run per nome si traduce sulla mappa viva: {target, delta, ignoti} di btMappa.js. Solo
   // letture: il grafico si tocca dopo, e solo se nessun nome manca.
   const risolviPerNome = async (run) => {
@@ -299,6 +334,15 @@ export async function grindSession(opts, deps = {}) {
     cron.apri();
     const run = await prossimaRun();
     if (!run) { cron.scarta(); break; }
+
+    // La run resta `pending`: non e' colpa sua, e si riprende appena la versione e' quella giusta.
+    const fermoVersione = await assicuraVersione(run);
+    if (fermoVersione) {
+      cron.scarta();
+      stopped_reason = { ...fermoVersione, run_id: run.id, label: run.label ?? null };
+      await api.progress(command_id, `⛔ run ${run.id}: ${fermoVersione.detail}`);
+      break;
+    }
 
     await api.markRunning(run.id);
     cron.assegna(run.id);
@@ -617,6 +661,7 @@ export async function grindSession(opts, deps = {}) {
   return {
     success: true, session_id, entity_id, executed, failed, stopped_reason, rows,
     ...(timing && { timing }),
+    ...sullaVersione,
     ...(restoreHidden && { visibility_restored: restored }),
     ...(commissionRestored !== undefined && { commission_restored: commissionRestored }),
   };

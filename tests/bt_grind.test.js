@@ -1712,3 +1712,59 @@ test('le righe restano complete e i tempi si riassumono su di esse', async () =>
   assert.equal('trades' in out.rows[0], true);
   assert.equal(out.timing.run[0].esito, 'done');
 });
+
+// --- La versione della strategia (sola misura e varianti di costo) --------------------------------
+
+const ATTESA = { id: 16, version_number: '1.6.0' };
+const runMisura = (over = {}) => ({ id: 1, symbol: 'EURUSD', timeframe: '15', input_set: { in_0: 2 }, label: 'a', expected_version: ATTESA, ...over });
+const sequenza = [M(), M({ net_profit: 200 }), M({ net_profit: 300 }), M({ net_profit: 400 }), M({ net_profit: 500 })];
+const OPZ = { session_id: 7, entity_id: 'ent1', recalc_timeout_ms: 50, recalc_stable_checks: 1, recalc_start_grace_ms: 20 };
+
+/** Registra l'ordine dei passi che contano, con l'entity_id su cui cadono. */
+function traccia(deps) {
+  const passi = [];
+  const avvolgi = (o, nome, dati = () => '') => { const vero = o[nome]; o[nome] = async (...a) => { passi.push(`${nome}${dati(...a)}`); return vero(...a); }; };
+  avvolgi(deps.api, 'markRunning'); avvolgi(deps.api, 'markFailed');
+  avvolgi(deps, 'setInputs', (a) => `:${a.entity_id}`);
+  return passi;
+}
+
+test('run di misura su un altra versione: si carica quella giusta prima di segnarla e di ogni input', async () => {
+  const { deps, finalized, seen } = makeDeps({ runs: [runMisura(), runMisura({ id: 2, input_set: { in_0: 3 } })], metricsSeq: sequenza });
+  const passi = traccia(deps);
+  let verifiche = 0;
+  deps.verificaVersione = async () => { verifiche += 1; passi.push('verifica'); return { ok: false, script_id: 'USER;a', tv_version: '3.0' }; };
+  deps.caricaVersione = async (a) => { passi.push('carica'); assert.equal(a.mantieni_proprieta, true); return { ok: true, entity_id: 'ent2', tv_version: '2.0' }; };
+  const out = await grindSession(OPZ, deps);
+  assert.deepEqual(passi, ['verifica', 'carica', 'markRunning', 'setInputs:ent2', 'markRunning', 'setInputs:ent2']);
+  assert.equal(verifiche, 1, 'una volta per versione, non per run');
+  assert.deepEqual([out.executed, out.entity_id, out.version_loaded.version_number, finalized.length], [2, 'ent2', '1.6.0', 2]);
+  assert.match(seen.progress.join('\n'), /adesso c'è la 1\.6\.0/);
+});
+
+test('versione che non si riesce a mettere: stop senza segnare la run ne in corso ne fallita', async () => {
+  const { deps } = makeDeps({ runs: [runMisura()], metricsSeq: sequenza });
+  const passi = traccia(deps);
+  deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+  deps.caricaVersione = async () => ({ ok: false, motivo: 'nessuna versione ha quel codice' });
+  const out = await grindSession(OPZ, deps);
+  assert.deepEqual(passi, []);
+  assert.deepEqual([out.stopped_reason.kind, out.stopped_reason.run_id, out.executed, out.failed, out.rows.length], ['version_mismatch', 1, 0, 0, 0]);
+  assert.match(out.stopped_reason.detail, /della 1\.6\.0, sul grafico c'è un altro codice.*Cosa fare/);
+});
+
+test('versione non verificabile: avviso e si misura', async () => {
+  const { deps, seen } = makeDeps({ runs: [runMisura()], metricsSeq: sequenza });
+  deps.verificaVersione = async () => ({ ok: null, motivo: 'TradingView non risponde' });
+  const out = await grindSession(OPZ, deps);
+  assert.equal(out.executed, 1);
+  assert.match(out.version_warning, /TradingView non risponde/);
+  assert.equal(seen.progress.filter((m) => /Non ho potuto verificare/.test(m)).length, 1);
+});
+
+test('run di ricerca (expected_version null o assente): la versione non si verifica mai', async () => {
+  const { deps } = makeDeps({ runs: [runMisura({ expected_version: null }), { id: 2, symbol: 'EURUSD', timeframe: '15', input_set: { in_0: 3 } }], metricsSeq: sequenza });
+  deps.verificaVersione = async () => { throw new Error('non deve essere chiamata'); };
+  const out = await grindSession(OPZ, deps);
+  assert.deepEqual([out.executed, 'version_loaded' in out, 'version_warning' in out], [2, false, false]);
+});

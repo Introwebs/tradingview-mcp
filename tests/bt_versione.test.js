@@ -1,0 +1,263 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {
+  normalizzaCodice, verificaVersione, caricaVersione, portaVersione, controllaVersione,
+} from '../src/core/btVersione.js';
+import { makeApi } from '../src/core/pinealgos.js';
+
+const ID = 'USER;abc123';
+const V16 = '//@version=6\nstrategy("S")\nplot(close)\n';
+const V17 = '//@version=6\nstrategy("S")\nx = input.bool(true, "Breakeven")\nplot(close)\n';
+
+/**
+ * Una pagina TradingView finta su cui gira il codice VERO che il modulo inietta (vm, non stub delle
+ * letture): facade con le versioni salvate, studi sul grafico, insertStudy e removeEntity.
+ */
+function pagina({
+  salvate = { '1.0': 'vecchio', '2.0': V16, '3.0': V17 }, inserisci = 'giusta', facade = 'ok', caricamenti = 2, listaOk = true,
+  suGrafico = [{ id: 'old', script_id: ID, ver: '3.0' }], togliVecchio = true, dopoAttese = 0, stato = null,
+} = {}) {
+  const visto = { get: [], inserite: [], tolti: [] };
+  const crea = ({ id, script_id, ver, nome = 'S', strategia = true }) => {
+    let resta = caricamenti;
+    let piramide = id === 'old' ? 5 : 1;
+    const st = {
+      id: () => id,
+      metaInfo: () => ({ scriptIdPart: script_id, description: nome, pine: ver ? { version: ver } : undefined }),
+      isLoading: () => { if (resta > 0) { resta -= 1; return true; } return false; },
+      status: () => (stato && id !== 'old' ? { type: 3, errorDescription: { error: stato } } : { type: 0 }),
+      getInputsInfo: () => [{ id: 'in_0', name: 'RR', type: 'float', group: 'G' }, { id: 'in_1', name: 'pyramiding', type: 'integer' }],
+      getInputValues: () => [{ id: 'in_0', value: 2 }, { id: 'in_1', value: piramide }],
+      imposta: (v) => { piramide = v; },
+      ...(strategia && { reportData: () => null }),
+    };
+    st._study = st;
+    return st;
+  };
+  let studi = suGrafico.map(crea);
+  let n = 0;
+  let sparisce = false;
+  const chart = {
+    getAllStudies: () => { if (!listaOk) throw new Error('x'); return studi.map((s) => ({ id: s.id(), name: s.metaInfo().description })); },
+    getStudyById: (id) => {
+      if (sparisce && id === 'old' && --dopoAttese < 0) studi = studi.filter((x) => x.id() !== 'old');
+      const s = studi.find((x) => x.id() === id); if (!s) throw new Error('no study');
+      return s;
+    },
+    removeEntity: (id) => {
+      visto.tolti.push(id);
+      if (id === 'old' && (!togliVecchio || dopoAttese)) { sparisce = togliVecchio; return; }
+      studi = studi.filter((s) => s.id() !== id);
+    },
+    _chartWidget: {
+      model: () => ({ model: () => ({ dataSources: () => studi }) }),
+      insertStudy: async (cosa) => {
+        visto.inserite.push({ ...cosa });
+        if (inserisci === 'null') return null;
+        if (inserisci === 'errore') throw new Error('limite di studi');
+        const aggiungi = () => {
+          n += 1;
+          const s = crea({ id: `new${n}`, script_id: ID, ver: inserisci === 'altra' ? '3.0' : cosa.pineVersion });
+          studi.push(s);
+          return s;
+        };
+        if (inserisci === 'tardi') { await new Promise((r) => setTimeout(r, 60)); return aggiungi(); }
+        const s = aggiungi();
+        return inserisci === 'orfano' ? null : s; // orfano: aggiunto al grafico, ma senza dirlo
+      },
+    },
+  };
+  const fetch = async (url) => {
+    if (facade === 'giu') throw new Error('Failed to fetch');
+    if (url.includes('/list/')) return { ok: true, status: 200, json: async () => [{ scriptIdPart: ID, version: `${Object.keys(salvate).length}.0` }] };
+    const [, id, v] = /\/get\/([^/]+)\/([^/]+)$/.exec(url);
+    visto.get.push(v);
+    if (decodeURIComponent(id) !== ID || !(v in salvate)) return { ok: false, status: 404, json: async () => ({}) };
+    return { ok: true, status: 200, json: async () => ({ source: salvate[v] }) };
+  };
+  const window = { TradingViewApi: { _activeChartWidgetWV: { value: () => chart } } };
+  const ctx = vm.createContext({ window, fetch, setTimeout, clearTimeout, encodeURIComponent });
+  return {
+    visto, chart, studi: () => studi.map((s) => [s.id(), s.metaInfo().pine?.version]),
+    evaluate: async (expr) => { const r = await vm.runInContext(expr, ctx); return r === undefined ? undefined : JSON.parse(JSON.stringify(r)); },
+  };
+}
+
+function deps(p, code = V16) {
+  let t = 0;
+  return {
+    api: { versionCode: async (id) => ({ id, version_number: '1.6.0', code }) },
+    evaluate: p.evaluate, sleep: async (ms) => { t += ms; }, now: () => t,
+    setInputs: async ({ entity_id, inputs }) => { p.chart.getStudyById(entity_id).imposta(inputs.in_1); return { missing: [] }; },
+  };
+}
+const CARICA = { script_id: ID, version_id: 16, entity_id: 'old' };
+
+test('normalizzaCodice: a capo, spazi in fondo alle righe e righe vuote in coda non contano; il resto si', () => {
+  assert.equal(normalizzaCodice('a  \r\n  b\t\r\n\r\n\n'), 'a\n  b');
+  assert.notEqual(normalizzaCodice('a\n  b'), normalizzaCodice('a\nb'), 'il rientro in Pine e codice');
+});
+
+test('codici uguali salvo gli a capo → ok:true, e legge proprio la versione che e sul grafico', async () => {
+  const p = pagina({ suGrafico: [{ id: 'old', script_id: ID, ver: '2.0' }] });
+  const r = await verificaVersione({ entity_id: 'old', version_id: 16 }, deps(p, `${V16.replace(/\n/g, '\r\n')}\r\n`));
+  assert.deepEqual([r.ok, r.script_id, r.tv_version, r.atteso.version_number], [true, ID, '2.0', '1.6.0']);
+  assert.deepEqual(p.visto.get, ['2.0']);
+});
+
+test('codici diversi → ok:false, e il codice non esce nel risultato', async () => {
+  const r = await verificaVersione({ entity_id: 'old', version_id: 16 }, deps(pagina()));
+  assert.equal(r.ok, false);
+  assert.equal(r.trovato.tv_version, '3.0');
+  assert.doesNotMatch(JSON.stringify(r), /plot\(/);
+});
+
+test('codice non leggibile da una delle due parti → ok:null col motivo, mai un eccezione', async () => {
+  const conApi = (api) => ({ ...deps(pagina()), api });
+  const casi = {
+    'facade giu': deps(pagina({ facade: 'giu' })),
+    'versione assente (404)': deps(pagina({ suGrafico: [{ id: 'old', script_id: ID, ver: '9.0' }] })),
+    'studio senza script': deps(pagina({ suGrafico: [{ id: 'old', script_id: null, ver: null }] })),
+    'studio non trovato': deps(pagina({ suGrafico: [] })),
+    'pagina giu': { ...deps(pagina()), evaluate: async () => { throw new Error('CDP'); } },
+    'codice vuoto': deps(pagina(), ''),
+    'codice non visibile': conApi({ versionCode: async () => ({ code: null, motivo: 'non visibile' }) }),
+    'piattaforma giu': conApi({ versionCode: async () => { throw new Error('fetch failed'); } }),
+    'client senza versionCode': conApi({}),
+  };
+  for (const [nome, d] of Object.entries(casi)) {
+    const r = await verificaVersione({ entity_id: 'old', version_id: 16 }, d);
+    assert.equal(r.ok, null, nome);
+    assert.ok(r.motivo, nome);
+  }
+});
+
+test('caricaVersione trova la versione col codice uguale, la mette e toglie la vecchia', async () => {
+  const p = pagina();
+  const r = await caricaVersione(CARICA, deps(p));
+  assert.deepEqual(r, { ok: true, entity_id: 'new1', script_id: ID, tv_version: '2.0', version_number: '1.6.0' });
+  assert.deepEqual(p.visto.get, ['3.0', '2.0'], 'dalla piu nuova, e si ferma alla prima uguale');
+  assert.deepEqual(p.visto.inserite, [{ type: 'pine', pineId: ID, pineVersion: '2.0' }]);
+  assert.deepEqual(p.studi(), [['new1', '2.0']]);
+});
+
+test('TradingView carica una versione diversa da quella chiesta → il nuovo si toglie, il vecchio resta', async () => {
+  const p = pagina({ inserisci: 'altra' });
+  const r = await caricaVersione(CARICA, deps(p));
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /chiesta la versione 2\.0.*la 3\.0/);
+  assert.deepEqual(p.studi(), [['old', '3.0']]);
+});
+
+test('inserimento fallito, in ogni modo → il vecchio resta e non rimane nessun doppione', async () => {
+  for (const inserisci of ['null', 'errore', 'orfano', 'tardi']) {
+    const p = pagina({ inserisci });
+    const r = await caricaVersione(CARICA, { ...deps(p), ...(inserisci === 'tardi' && { timeoutMs: 10 }) });
+    assert.equal(r.ok, false, inserisci);
+    await new Promise((s) => setTimeout(s, inserisci === 'tardi' ? 120 : 0));
+    assert.deepEqual(p.studi(), [['old', '3.0']], inserisci);
+  }
+});
+
+test('la versione nuova non finisce di caricarsi, o e in errore → si toglie e resta la vecchia', async () => {
+  for (const opz of [{ caricamenti: Infinity }, { stato: "Can't parse pine" }]) {
+    const p = pagina(opz);
+    assert.equal((await caricaVersione(CARICA, deps(p))).ok, false);
+    assert.deepEqual(p.studi(), [['old', '3.0']]);
+  }
+});
+
+test('la vecchia non si toglie → si toglie la nuova: mai due strategie con lo stesso titolo', async () => {
+  const p = pagina({ togliVecchio: false });
+  assert.equal((await caricaVersione(CARICA, deps(p))).ok, false);
+  assert.deepEqual(p.studi(), [['old', '3.0']]);
+});
+
+test('la vecchia sparisce con un attimo di ritardo → resta la nuova, non un grafico vuoto', async () => {
+  const p = pagina({ dopoAttese: 3 });
+  assert.equal((await caricaVersione(CARICA, deps(p))).ok, true);
+  assert.deepEqual(p.studi(), [['new1', '2.0']]);
+});
+
+test('nessuna versione col codice, elenco degli studi illeggibile o facade giu → non si inserisce niente', async () => {
+  for (const [p, code] of [[pagina(), 'altro codice'], [pagina({ listaOk: false }), V16], [pagina({ facade: 'giu' }), V16]]) {
+    assert.equal((await caricaVersione(CARICA, deps(p, code))).ok, false);
+    assert.equal(p.visto.inserite.length, 0);
+  }
+});
+
+test('la ricerca ha un tetto: le ultime 50 versioni', async () => {
+  const p = pagina({ salvate: Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`${i + 1}.0`, `codice ${i}`])) });
+  const r = await caricaVersione(CARICA, deps(p));
+  assert.equal(p.visto.get.length, 50);
+  assert.match(r.motivo, /ultime 50 versioni/);
+});
+
+test('con mantieni_proprieta passano le Proprieta del grafico, non gli input di logica', async () => {
+  const p = pagina();
+  const d = deps(p);
+  const scritti = [];
+  const vero = d.setInputs;
+  d.setInputs = async (a) => { scritti.push(a); return vero(a); };
+  assert.equal((await caricaVersione({ ...CARICA, mantieni_proprieta: true }, d)).ok, true);
+  assert.deepEqual(scritti, [{ entity_id: 'new1', inputs: { in_1: 5 } }]);
+
+  const q = pagina();
+  const nonApplica = { ...deps(q), setInputs: async () => ({ missing: [] }) };
+  assert.equal((await caricaVersione({ ...CARICA, mantieni_proprieta: true }, nonApplica)).ok, false);
+  assert.deepEqual(q.studi(), [['old', '3.0']]);
+});
+
+test('portaVersione: uguale → niente; non verificabile → avviso; caricata → lo dice; fallita → rimedio', async () => {
+  const prova = async (v, c) => {
+    const note = [];
+    let caricate = 0;
+    const r = await portaVersione({ entity_id: 'old', versione: { id: 16, version_number: '1.6.0' }, soggetto: 'Il backtest è' }, {
+      nota: async (m) => { note.push(m); }, verificaVersione: async () => v, caricaVersione: async () => { caricate += 1; return c; },
+    });
+    return { r, note, caricate };
+  };
+  assert.deepEqual(await prova({ ok: true }), { r: { entity_id: 'old' }, note: [], caricate: 0 });
+
+  const ignota = await prova({ ok: null, motivo: 'facade giu' });
+  assert.equal(ignota.r.entity_id, 'old');
+  assert.match(ignota.r.avviso, /1\.6\.0.*facade giu/);
+  assert.deepEqual([ignota.note.length, ignota.caricate], [1, 0]);
+
+  const ok = await prova({ ok: false, script_id: ID, tv_version: '3.0' }, { ok: true, entity_id: 'new1', tv_version: '2.0' });
+  assert.deepEqual(ok.r, { entity_id: 'new1', caricata: { version_number: '1.6.0', tv_version: '2.0', tv_version_prima: '3.0', entity_id: 'new1' } });
+  assert.match(ok.note.at(-1), /adesso c'è la 1\.6\.0/);
+
+  const no = await prova({ ok: false, script_id: ID, tv_version: '3.0' }, { ok: false, motivo: 'nessuna versione ha quel codice' });
+  assert.match(no.r.errore, /^Il backtest è della 1\.6\.0, sul grafico c'è un altro codice\..*nessuna versione ha quel codice.*Cosa fare/);
+});
+
+test('bt_check_version: senza entity_id prende la sola strategia sul grafico, con due chiede quale; non tocca niente', async () => {
+  const p = pagina({ suGrafico: [{ id: 'vol', script_id: null, ver: null, strategia: false }, { id: 'old', script_id: ID, ver: '3.0' }] });
+  const r = await controllaVersione({ version_id: 16 }, deps(p));
+  assert.deepEqual([r.success, r.ok, r.entity_id], [true, false, 'old']);
+  assert.deepEqual([p.visto.inserite.length, p.visto.tolti.length], [0, 0]);
+
+  const due = pagina({ suGrafico: [{ id: 'a', script_id: ID, ver: '3.0' }, { id: 'b', script_id: ID, ver: '2.0' }] });
+  await assert.rejects(controllaVersione({ version_id: 16 }, deps(due)), /entity_id/);
+  await assert.rejects(controllaVersione({ version_id: 16 }, deps(pagina({ suGrafico: [] }))), /Nessuna strategia/);
+});
+
+test('versionCode: il link firmato non riceve il token; senza link o rifiutato → code null col motivo', async () => {
+  const chiamate = [];
+  const api = (code_url, status = 200) => makeApi({ base: 'https://a.test', token: 'T', fetchImpl: async (url, o) => {
+    chiamate.push([url, o.headers.Authorization ?? null]);
+    if (url.endsWith('/api/v1/versions/16')) return { ok: true, status: 200, json: async () => ({ data: { id: 16, version_number: '1.6.0', code_url } }) };
+    return { ok: status === 200, status, text: async () => V16 };
+  } });
+  const r = await api('https://a.test/codice?signature=x').versionCode(16);
+  assert.deepEqual([r.version_number, r.code], ['1.6.0', V16]);
+  assert.deepEqual(chiamate, [['https://a.test/api/v1/versions/16', 'Bearer T'], ['https://a.test/codice?signature=x', null]]);
+  const senza = await api(null).versionCode(16);
+  assert.equal(senza.code, null);
+  assert.ok(senza.motivo);
+  const negato = await api('https://a.test/codice', 403).versionCode(16);
+  assert.equal(negato.code, null);
+  assert.match(negato.motivo, /403/);
+});

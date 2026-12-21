@@ -1,0 +1,364 @@
+/**
+ * Quale versione della strategia c'e' sul grafico, e come metterci quella giusta: senza editor.
+ *
+ * Perche' esiste (21/12/2026, backtest #1855): una replica della 1.6.0 e' finita su un grafico con la
+ * 1.7.0 e l'ha corrotta. L'identita' si prova sul CODICE: pine-facade restituisce il sorgente della
+ * versione che lo studio dichiara, e si confronta con quello della piattaforma.
+ *
+ * Qui non si salva ne' si modifica nessuno script Pine. E tutto si indirizza per id: mentre la
+ * versione nuova e quella vecchia convivono sul grafico, hanno lo stesso titolo.
+ */
+import { evaluate as realEvaluate, safeString } from '../connection.js';
+import { setInputs as realSetInputs } from './indicators.js';
+import { readInputsInfo, readInputValues, readStrategyLoading, readStudyStatus, readbackMatches } from './btChart.js';
+import { classifyInputs } from './btInputs.js';
+import { resolveInputKeys } from './btCost.js';
+
+const CHART_API = 'window.TradingViewApi._activeChartWidgetWV.value()';
+const FACADE = 'https://pine-facade.tradingview.com/pine-facade';
+const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Una lettura per versione: oltre le ultime 50 si smette di cercare.
+const MAX_VERSIONI = 50;
+
+/** Il codice a meno di a capo, spazi in fondo alle righe e righe vuote in coda. Il rientro conta. */
+export function normalizzaCodice(s) {
+  return String(s ?? '').replace(/\r\n/g, '\n').split('\n').map((r) => r.trimEnd()).join('\n').replace(/\n+$/, '');
+}
+
+// ── Letture e azioni nella pagina ────────────────────────────────────────────────────────────────
+
+/** Script e versione che lo studio dichiara. Campi null quando non si leggono. */
+async function leggiIdentita(entityId, evaluate) {
+  try {
+    const r = await evaluate(`
+      (function() {
+        try {
+          var mi = ${CHART_API}.getStudyById(${safeString(entityId)})._study.metaInfo();
+          return { script_id: mi.scriptIdPart || null, tv_version: (mi.pine && mi.pine.version) ? String(mi.pine.version) : null };
+        } catch (e) { return null; }
+      })()
+    `);
+    return { script_id: r?.script_id ?? null, tv_version: r?.tv_version ?? null };
+  } catch {
+    return { script_id: null, tv_version: null };
+  }
+}
+
+/** Il sorgente di una versione salvata: `{ source }`, `{ assente: true }` (404) o `{ motivo }`. */
+async function leggiSorgente(scriptId, versione, evaluate) {
+  try {
+    return await evaluate(`
+      fetch('${FACADE}/get/' + encodeURIComponent(${safeString(scriptId)}) + '/' + ${safeString(versione)}, { credentials: 'include' })
+        .then(function(r) {
+          if (r.status === 404) return { assente: true };
+          if (!r.ok) return { motivo: 'HTTP ' + r.status };
+          return r.json().then(function(d) { return { source: (d && d.source) || '' }; });
+        })
+        .catch(function(e) { return { motivo: e.message }; })
+    `, { awaitPromise: true }) ?? { motivo: 'nessuna risposta dalla pagina' };
+  } catch (e) {
+    return { motivo: e.message };
+  }
+}
+
+/** Il numero dell'ultima versione salvata dello script, o null se non e' fra quelli dell'account. */
+async function ultimaSalvata(scriptId, evaluate) {
+  try {
+    const v = await evaluate(`
+      fetch('${FACADE}/list/?filter=saved', { credentials: 'include' })
+        .then(function(r) { return r.json(); })
+        .then(function(l) {
+          for (var i = 0; i < l.length; i++) if (l[i].scriptIdPart === ${safeString(scriptId)}) return String(l[i].version);
+          return null;
+        })
+        .catch(function() { return null; })
+    `, { awaitPromise: true });
+    const n = parseInt(v, 10);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Gli studi sul grafico con il loro script, o null se l'elenco non si legge. */
+async function elencoStudi(evaluate) {
+  try {
+    const l = await evaluate(`
+      (function() {
+        try {
+          var chart = ${CHART_API};
+          return chart.getAllStudies().map(function(s) {
+            var id = null, strategia = false;
+            try {
+              var st = chart.getStudyById(s.id)._study;
+              strategia = typeof st.reportData === 'function';
+              id = st.metaInfo().scriptIdPart || null;
+            } catch (e) {}
+            return { id: s.id, name: s.name || s.title || null, script_id: id, strategia: strategia };
+          });
+        } catch (e) { return null; }
+      })()
+    `);
+    return Array.isArray(l) ? l : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Toglie uno studio. Non dice se ci e' riuscito: chi chiama lo rilegge dal grafico. */
+async function togliStudio(entityId, evaluate) {
+  try {
+    await evaluate(`(function() { try { ${CHART_API}.removeEntity(${safeString(entityId)}); } catch (e) {} })()`);
+  } catch { /* si rilegge */ }
+}
+
+/** `insertStudy` con la versione. Oltre `timeoutMs` si rinuncia: uno studio arrivato tardi si toglie da solo. */
+async function inserisciStudio(scriptId, versione, evaluate, timeoutMs) {
+  try {
+    return await evaluate(`
+      new Promise(function(res) {
+        var chart = ${CHART_API};
+        var finito = false;
+        var t = null;
+        function chiudi(x) { if (finito) return; finito = true; clearTimeout(t); res(x); }
+        t = setTimeout(function() { chiudi({ motivo: 'nessuna risposta in tempo' }); }, ${Number(timeoutMs)});
+        try {
+          Promise.resolve(chart._chartWidget.insertStudy({ type: 'pine', pineId: ${safeString(scriptId)}, pineVersion: ${safeString(versione)} }, []))
+            .then(function(s) {
+              var id = s ? (typeof s.id === 'function' ? s.id() : s.id) : null;
+              if (finito) { if (id) { try { chart.removeEntity(id); } catch (e) {} } return; }
+              chiudi(id ? { id: id } : { motivo: 'la strategia non è stata aggiunta' });
+            })
+            .catch(function(e) { chiudi({ motivo: String((e && e.message) || e) }); });
+        } catch (e) { chiudi({ motivo: e.message }); }
+      })
+    `, { awaitPromise: true }) ?? { motivo: 'nessuna risposta dalla pagina' };
+  } catch (e) {
+    return { motivo: e.message };
+  }
+}
+
+/** Vero quando lo studio ha input leggibili e ha finito di caricarsi. */
+async function attendiCaricamento(entityId, { evaluate, sleep, now, timeoutMs }) {
+  const inizio = now();
+  let partito = false;
+  let fermoDa = null;
+  while (now() - inizio < timeoutMs) {
+    let pronto = false;
+    try {
+      const loading = await readStrategyLoading(entityId, { evaluate });
+      if (loading === true) partito = true;
+      pronto = loading === false && Object.keys(await readInputValues(entityId, { evaluate })).length > 0;
+    } catch { /* si riprova */ }
+    if (pronto) {
+      // Il caricamento puo' non essere ancora partito: senza averlo visto si aspettano 2 s fermi.
+      fermoDa ??= now();
+      if (partito || now() - fermoDa >= 2000) return true;
+    } else {
+      fermoDa = null;
+    }
+    await sleep(250);
+  }
+  return false;
+}
+
+/** Le Proprieta' dello studio nella forma dell'archivio (id → nome, tipo, valore). */
+async function leggiProprieta(entityId, evaluate) {
+  const valori = await readInputValues(entityId, { evaluate });
+  const { properties } = classifyInputs(await readInputsInfo(entityId, { evaluate }));
+  return Object.fromEntries(properties.map((p) => [p.id, { name: p.name, type: p.type, value: valori[p.id] ?? null }]));
+}
+
+// ── Verifica ─────────────────────────────────────────────────────────────────────────────────────
+
+/** Il codice della versione sulla piattaforma: `{ code, version_number, motivo }`, mai un'eccezione. */
+async function codiceAtteso(versionId, api) {
+  if (typeof api?.versionCode !== 'function') return { code: null, version_number: null, motivo: 'la piattaforma non dà il codice' };
+  try {
+    const r = await api.versionCode(versionId);
+    const code = normalizzaCodice(r?.code) || null;
+    return { code, version_number: r?.version_number ?? null, motivo: code ? null : (r?.motivo || 'il codice sulla piattaforma è vuoto') };
+  } catch (e) {
+    return { code: null, version_number: null, motivo: `la piattaforma non ha dato il codice: ${e.message}` };
+  }
+}
+
+/**
+ * Il codice sul grafico e' quello della versione? `ok: null` quando uno dei due non si legge: non e'
+ * un guasto, e chi chiama prosegue con un avviso. Il codice non esce mai di qui.
+ */
+export async function verificaVersione({ entity_id, version_id }, { api, evaluate = realEvaluate } = {}) {
+  const { script_id, tv_version } = await leggiIdentita(entity_id, evaluate);
+  const esito = (ok, atteso, motivo) => ({
+    ok, script_id, tv_version,
+    atteso: { version_id, version_number: atteso?.version_number ?? null },
+    trovato: { script_id, tv_version },
+    ...(motivo && { motivo }),
+  });
+  if (!script_id || !tv_version) return esito(null, null, 'TradingView non dice quale script e quale versione sono sul grafico');
+  const atteso = await codiceAtteso(version_id, api);
+  if (!atteso.code) return esito(null, atteso, atteso.motivo);
+  const letto = await leggiSorgente(script_id, tv_version, evaluate);
+  const trovato = normalizzaCodice(letto.source);
+  if (!trovato) {
+    return esito(null, atteso, letto.assente
+      ? `TradingView non trova la versione ${tv_version} dello script`
+      : `TradingView non dà il codice dello script: ${letto.motivo || 'codice vuoto'}`);
+  }
+  return esito(trovato === atteso.code, atteso);
+}
+
+/** `bt_check_version`: la verifica, sulla strategia indicata o sull'unica presente. Sola lettura. */
+export async function controllaVersione({ entity_id = null, version_id }, deps = {}) {
+  let id = entity_id;
+  if (!id) {
+    const studi = await elencoStudi(deps.evaluate ?? realEvaluate);
+    if (!studi) throw new Error('Non riesco a leggere le strategie sul grafico: controlla che TradingView sia aperto su un grafico e riprova.');
+    const strategie = studi.filter((s) => s.strategia);
+    if (!strategie.length) throw new Error('Nessuna strategia sul grafico: aggiungila e riprova.');
+    if (strategie.length > 1) {
+      throw new Error(`Sul grafico ci sono ${strategie.length} strategie: passa entity_id di quella da controllare (${strategie.map((s) => `${s.name} = ${s.id}`).join(', ')}).`);
+    }
+    id = strategie[0].id;
+  }
+  return { success: true, entity_id: id, ...await verificaVersione({ entity_id: id, version_id }, deps) };
+}
+
+// ── Caricamento ──────────────────────────────────────────────────────────────────────────────────
+
+/** La versione salvata col codice dato, dalla piu' nuova: `{ versione }` o `{ motivo }`. */
+async function cercaVersione(scriptId, code, evaluate) {
+  const ultima = await ultimaSalvata(scriptId, evaluate);
+  if (!ultima) return { motivo: 'lo script non è fra quelli salvati in questo account TradingView, o il loro elenco non si legge' };
+  const fondo = Math.max(1, ultima - MAX_VERSIONI + 1);
+  let illeggibili = 0;
+  for (let n = ultima; n >= fondo; n--) {
+    const versione = `${n}.0`;
+    const r = await leggiSorgente(scriptId, versione, evaluate);
+    if (r.motivo) illeggibili += 1;
+    else if (normalizzaCodice(r.source) === code) return { versione };
+  }
+  return {
+    motivo: `nessuna delle ultime ${ultima - fondo + 1} versioni salvate su TradingView ha quel codice`
+      + (illeggibili ? ` (${illeggibili} non si sono potute leggere)` : ''),
+  };
+}
+
+/**
+ * Mette sul grafico la versione salvata che ha il codice di `version_id`, al posto di `entity_id`.
+ * La vecchia si toglie solo quando la nuova e' provata: a ogni guasto si toglie la nuova e la
+ * vecchia resta. Lo studio nuovo ha un id NUOVO e parte dai default del codice.
+ *
+ * `mantieni_proprieta`: le Proprieta' (capitale, commissioni, size…) dello studio vecchio passano al
+ * nuovo. Serve a chi non le scrive da se': `bt_grind` misura con quelle che trova sul grafico.
+ *
+ * @returns {Promise<{ok: true, entity_id, script_id, tv_version, version_number} | {ok: false, motivo}>}
+ */
+export async function caricaVersione({ script_id, version_id, entity_id, mantieni_proprieta = false }, deps = {}) {
+  const {
+    api, evaluate = realEvaluate, setInputs = realSetInputs, sleep = realSleep, now = () => performance.now(),
+    timeoutMs = 45000,
+  } = deps;
+  const no = (motivo) => ({ ok: false, motivo });
+  const attesa = { evaluate, sleep, now, timeoutMs };
+
+  const atteso = await codiceAtteso(version_id, api);
+  if (!atteso.code) return no(atteso.motivo);
+  const { versione, motivo } = await cercaVersione(script_id, atteso.code, evaluate);
+  if (!versione) return no(motivo);
+
+  // L'elenco di prima serve a riconoscere cio' che si e' aggiunto anche quando TradingView non ne
+  // restituisce l'id: senza, un doppione potrebbe restare sul grafico.
+  const prima = await elencoStudi(evaluate);
+  if (!prima) return no('non riesco a leggere gli studi sul grafico');
+  const idPrima = new Set(prima.map((s) => s.id));
+  if (!idPrima.has(entity_id)) return no('la strategia da sostituire non è più sul grafico');
+
+  let nuovo = null;
+  const annulla = async (perche) => {
+    const aggiunti = async () => ((await elencoStudi(evaluate)) || [])
+      .filter((s) => s.id === nuovo || (!idPrima.has(s.id) && s.script_id === script_id)).map((s) => s.id);
+    const daTogliere = new Set(await aggiunti());
+    if (nuovo) daTogliere.add(nuovo);
+    for (const id of daTogliere) await togliStudio(id, evaluate);
+    const rimasti = daTogliere.size ? await aggiunti() : [];
+    return no(perche + (rimasti.length ? '; attenzione: sul grafico è rimasta anche la copia appena aggiunta, toglila a mano' : ''));
+  };
+
+  try {
+    const proprieta = mantieni_proprieta ? await leggiProprieta(entity_id, evaluate) : null;
+
+    const ins = await inserisciStudio(script_id, versione, evaluate, timeoutMs);
+    if (!ins.id) return await annulla(`TradingView non ha caricato la versione ${versione} (${ins.motivo})`);
+    nuovo = ins.id;
+
+    // Con una chiave che non riconosce TradingView carica l'ultima versione senza dirlo.
+    const letta = await leggiIdentita(nuovo, evaluate);
+    if (letta.script_id !== script_id || letta.tv_version !== versione) {
+      return await annulla(`chiesta la versione ${versione}, TradingView ha caricato la ${letta.tv_version ?? '?'}`);
+    }
+    if (!await attendiCaricamento(nuovo, attesa)) return await annulla(`la versione ${versione} non ha finito di caricarsi`);
+
+    if (proprieta) {
+      const { resolved } = resolveInputKeys(await readInputsInfo(nuovo, { evaluate }), proprieta);
+      const applicate = async () => readbackMatches(resolved, await readInputValues(nuovo, { evaluate }));
+      if (!await applicate()) {
+        await setInputs({ entity_id: nuovo, inputs: resolved });
+        if (!await attendiCaricamento(nuovo, attesa) || !await applicate()) {
+          return await annulla(`le Proprietà della strategia non sono passate alla versione ${versione}`);
+        }
+      }
+    }
+    const stato = await readStudyStatus(nuovo, { evaluate });
+    if (!stato.ok) return await annulla(`la versione ${versione} è in errore su TradingView: "${stato.error || 'errore di runtime'}"`);
+
+    await togliStudio(entity_id, evaluate);
+    // Puo' sparire un attimo dopo: rinunciare subito toglierebbe la nuova mentre se ne va anche la vecchia.
+    const limite = now() + 3000;
+    while ((await leggiIdentita(entity_id, evaluate)).script_id) {
+      if (now() >= limite) return await annulla('la strategia di prima non si è tolta dal grafico');
+      await sleep(250);
+    }
+  } catch (e) {
+    return annulla(`errore durante il cambio: ${e.message}`);
+  }
+  return { ok: true, entity_id: nuovo, script_id, tv_version: versione, version_number: atteso.version_number };
+}
+
+// ── Il passo comune di bt_apply e bt_grind ───────────────────────────────────────────────────────
+
+/** I passi a mano quando la versione giusta non si riesce a mettere. */
+export const rimedioVersione = (numero) => `Cosa fare: apri la ${numero} nella pagina della strategia su Pine Algos e copiane il codice; su TradingView incollalo nell'Editor Pine e aggiungilo al grafico, poi togli la strategia che c'è adesso`;
+
+export const avvisoNonVerificata = (numero, motivo) => `Non ho potuto verificare che sul grafico ci sia la ${numero} (${motivo || 'codice non leggibile'}): proseguo`;
+
+/**
+ * Verifica la versione e, se sul grafico ce n'e' un'altra, mette quella giusta.
+ *
+ * @param {string} o.soggetto  chi pretende la versione, col verbo: «Il backtest è»
+ * @returns {Promise<{entity_id: string, avviso?: string, caricata?: object, errore?: string}>}
+ *   `entity_id` e' quello da usare da qui in poi: cambia quando si carica una versione.
+ */
+export async function portaVersione({ entity_id, versione, soggetto, mantieni_proprieta = false }, deps = {}) {
+  const { api, nota = async () => {}, verificaVersione: verifica = verificaVersione, caricaVersione: carica = caricaVersione } = deps;
+  const numero = versione.version_number;
+  const v = await verifica({ entity_id, version_id: versione.id }, { api });
+  if (v.ok === true) return { entity_id };
+  if (v.ok !== false) {
+    const avviso = avvisoNonVerificata(numero, v.motivo);
+    await nota(avviso);
+    return { entity_id, avviso };
+  }
+  const diversa = `${soggetto} della ${numero}, sul grafico c'è un altro codice`;
+  await nota(`${diversa}: cerco la ${numero} fra le versioni salvate su TradingView`);
+  const c = await carica({ script_id: v.script_id, version_id: versione.id, entity_id, mantieni_proprieta }, { api });
+  if (!c.ok) {
+    return { entity_id, errore: `${diversa}. Non sono riuscito a mettere la ${numero}: ${c.motivo}. ${rimedioVersione(numero)}; poi rilancia.` };
+  }
+  await nota(`Sul grafico adesso c'è la ${numero} (versione ${c.tv_version} su TradingView) al posto della versione ${v.tv_version}`);
+  return {
+    entity_id: c.entity_id,
+    caricata: { version_number: numero, tv_version: c.tv_version, tv_version_prima: v.tv_version, entity_id: c.entity_id },
+  };
+}

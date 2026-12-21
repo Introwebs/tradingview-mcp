@@ -44,6 +44,7 @@ import { toFinalizePayload, fingerprint } from './btMetrics.js';
 import { misuraProva, fpNotoO, stessoSymbol } from './btProva.js';
 import { risolviMappa, verificaMappa, daApplicare, configLetta, chiaveMappa } from './btMappa.js';
 import { creaRegistro } from './btRegistro.js';
+import { verificaVersione as realVerificaVersione, avvisoNonVerificata, rimedioVersione } from './btVersione.js';
 
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -125,6 +126,7 @@ const LIMITE_CONSEGNA_MS = 13 * 60 * 1000;
 // rifiuto di forma della piattaforma arriva come frase inglese di Laravel.
 const MOTIVI = {
   campaign_blocked: 'la campagna è bloccata',
+  version_mismatch: 'sul grafico c\'è un\'altra versione della strategia',
   map_mismatch: 'gli input della campagna non corrispondono a quelli sul grafico',
   unknown_symbol: 'il mercato non è della campagna',
   outside_search_interval: 'una prova esce dal periodo di ricerca',
@@ -216,6 +218,7 @@ export async function eseguiFase(opts, deps = {}) {
     readDeepState = realReadDeepState,
     reportObsoleto = realReportObsoleto,
     registro = creaRegistro(),
+    verificaVersione = realVerificaVersione,
     sleep = realSleep,
     now = () => performance.now(),
   } = deps;
@@ -272,6 +275,29 @@ export async function eseguiFase(opts, deps = {}) {
     entity_id = ris.entity_id;
   }
   if (!entity_id) throw new Error('entity_id è obbligatorio (prendilo da chart_get_state, o passa strategy_name)');
+
+  // ⛔ LA VERSIONE SI VERIFICA, NON SI CARICA ⛔
+  // Una fase dipende da cio' che e' gia' sul grafico: la base misura gli input come li trova
+  // (`working_config` non c'e' ancora) e nessuna fase scrive le Proprieta' (capitale, commissioni,
+  // size). Una versione appena caricata parte dai default del codice: le prove si misurerebbero in
+  // condizioni diverse da quelle della campagna, senza che niente lo dica. Quindi ci si ferma.
+  const versione = stato.expected_version;
+  if (versione?.id) {
+    const numero = versione.version_number;
+    const v = await verificaVersione({ entity_id, version_id: versione.id }, { api });
+    if (v.ok === false) {
+      return ferma({
+        kind: 'version_mismatch',
+        detail: `La campagna è della ${numero}, sul grafico c'è un altro codice. Nessuna prova è partita${ripresa ? '' : ' e la fase non è stata dichiarata'}. `
+          + `${rimedioVersione(numero)}. La versione appena messa parte dai valori del codice: rimetti le Proprietà della campagna (capitale, commissioni, size), poi richiama bt_phase${ripresa ? ` con phase_id ${phase_id}` : ''}.`,
+      });
+    }
+    if (v.ok !== true) {
+      esito.version_warning = avvisoNonVerificata(numero, v.motivo);
+      await api.progress(command_id, esito.version_warning);
+    }
+  }
+
   const info = await readInputsInfo(entity_id);
   if (!info.length) throw new Error(`nessun input leggibile per entity_id=${entity_id}: la strategia è sul chart?`);
   const mappaDiversa = verificaMappa(info, stato.map.inputs);

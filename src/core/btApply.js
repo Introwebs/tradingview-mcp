@@ -32,10 +32,11 @@ import {
 import { resolveStrategyEntity, resolveInputKeys } from './btCost.js';
 import { fingerprint } from './btMetrics.js';
 import { rimedioRifiutoTv } from './btDeep.js';
+import { portaVersione, verificaVersione as realVerificaVersione, caricaVersione as realCaricaVersione } from './btVersione.js';
 
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const fail = (kind, detail, extra = {}) => ({ ok: false, error: { kind, detail }, ...extra });
+const rifiuto = (kind, detail, extra = {}) => ({ ok: false, error: { kind, detail }, ...extra });
 
 const INPUT_ILLEGGIBILI = "TradingView non riesce piu' a leggere gli input della strategia: lo studio e' compromesso "
   + "(di solito da un valore di tipo sbagliato, es. un colore scritto come numero) e i suoi numeri non valgono. "
@@ -124,10 +125,14 @@ export async function applyBacktest(opts, deps = {}) {
     readReportFor = realReadReportFor, readPanelMetrics = realReadPanelMetrics,
     readStudyStatus = realReadStudyStatus, ensureVisibleFor = realEnsureVisibleFor, sleep = realSleep,
     readDeepState = realReadDeepState, reportObsoleto = realReportObsoleto, now = () => performance.now(),
+    verificaVersione = realVerificaVersione, caricaVersione = realCaricaVersione,
   } = deps;
   if (!backtest_id) throw new Error('backtest_id è obbligatorio');
   if (!api || typeof api.getBacktest !== 'function') throw new Error('deps.api.getBacktest è obbligatorio');
   const nota = async (m) => { if (typeof api.progress === 'function') await api.progress(command_id, m); };
+  // Cosa e' successo alla versione sul grafico: va in ogni risposta, anche in un rifiuto successivo.
+  let sullaVersione = {};
+  const fail = (kind, detail, extra = {}) => rifiuto(kind, detail, { ...extra, ...sullaVersione });
 
   // Il report si aspetta sulla RICHIESTA di backtest esteso, non sul banner ne' sui numeri: vedi
   // btDeep.js. Dove il modello di TradingView non e' leggibile (`disponibile: false`) restano le
@@ -150,7 +155,21 @@ export async function applyBacktest(opts, deps = {}) {
 
   const ris = resolveStrategyEntity(await getChartState(), bt.strategy_name);
   if (ris.error) return fail(ris.error.kind, ris.error.detail);
-  const entity_id = ris.entity_id;
+  let entity_id = ris.entity_id;
+
+  // ⛔ PRIMA DI TUTTO, LA VERSIONE ⛔
+  // Replicare la 1.6.0 su un grafico con la 1.7.0 ha corrotto la strategia (#1855, 21/12/2026). Si
+  // confronta il codice e, se e' un altro, si mette la versione salvata giusta: da qui in poi vale il
+  // SUO id. Codice non leggibile o piattaforma senza `project_version`: restano i controlli sotto.
+  if (bt.project_version?.id) {
+    const v = await portaVersione(
+      { entity_id, versione: bt.project_version, soggetto: 'Il backtest è' },
+      { api, nota, verificaVersione, caricaVersione },
+    );
+    if (v.errore) return fail('version_mismatch', v.errore);
+    entity_id = v.entity_id;
+    sullaVersione = { ...(v.caricata && { version_loaded: v.caricata }), ...(v.avviso && { version_warning: v.avviso }) };
+  }
 
   const info = await readInputsInfo(entity_id);
   if (!Array.isArray(info) || !info.length) return fail('strategy_not_on_chart', `nessun input leggibile per ${entity_id}`);
@@ -390,6 +409,7 @@ export async function applyBacktest(opts, deps = {}) {
     ...(piano.colors_skipped?.length && { colors_skipped: piano.colors_skipped }),
     ...(vis?.wasHidden && { made_visible: true }),
     ...(avviso && { warning: avviso }),
+    ...sullaVersione,
     mismatches, metrics, vs_backtest,
     metrics_source: results.source || null,
   };

@@ -50,13 +50,14 @@ export function makeApi({
 
   // La parte comune a `req` e `reqConEsito`: invia, applica timeout e ritento sul 429, e torna
   // la risposta grezza. Cosa fare di un !ok lo decide il chiamante.
-  async function inviaConRitento(method, path, { body, raw } = {}) {
+  // `firmato`: `path` e' un URL intero gia' firmato, che si apre da solo e non deve ricevere il token.
+  async function inviaConRitento(method, path, { body, raw, firmato = false } = {}) {
     for (let tentativo = 0; ; tentativo++) {
       let res;
       try {
-        res = await fetchImpl(`${base}${path}`, {
+        res = await fetchImpl(firmato ? path : `${base}${path}`, {
           method,
-          headers: raw ? headers() : headers(body ? { 'Content-Type': 'application/json' } : {}),
+          headers: firmato ? {} : raw ? headers() : headers(body ? { 'Content-Type': 'application/json' } : {}),
           body: raw ? raw : body ? JSON.stringify(body) : undefined,
           // Il grind gira dentro un processo MCP di lunga durata su decine di run: senza timeout,
           // un server bloccato o una rete impallata appende la chiamata per sempre e ferma tutto.
@@ -174,6 +175,18 @@ export function makeApi({
     async getBacktest(backtestId) {
       const out = await req('GET', `/api/v1/backtests/${backtestId}`);
       return out?.data ?? null;
+    },
+    /**
+     * Il codice di una versione. `code: null` col motivo quando l'utente non lo puo' vedere (nessun
+     * link) o il link non si apre: chi chiama prosegue senza la verifica.
+     */
+    async versionCode(versionId) {
+      const v = (await req('GET', `/api/v1/versions/${versionId}`))?.data ?? {};
+      const esito = (extra) => ({ id: versionId, version_number: v.version_number ?? null, code: null, ...extra });
+      if (!v.code_url) return esito({ motivo: 'questo utente non può vedere il codice della strategia' });
+      const res = await inviaConRitento('GET', v.code_url, { firmato: true });
+      if (!res.ok) return esito({ motivo: `il codice sulla piattaforma non si apre (HTTP ${res.status})` });
+      return esito({ code: await res.text() });
     },
     markRunning(runId) {
       return req('PATCH', `/api/v1/backtest-runs/${runId}`, { body: { status: 'running', increment_attempts: true } });

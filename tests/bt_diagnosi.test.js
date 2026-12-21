@@ -256,3 +256,10 @@ test('candele che cominciano dopo la prima entrata non coprono', async () => {
   const out = await banco({ pag: { storia: { 60: nascita, 240: nascita, D: nascita } } }).via();
   assert.equal(out.checks.find((c) => c.key === 'stop_recovery').status, 'insufficient');
 });
+
+test('se la replica ha cambiato la versione sul grafico, la diagnosi lo dice, riuscita o no', async () => {
+  const version_loaded = { version_number: '1.6.0', tv_version: '2.0' };
+  assert.deepEqual((await banco({ apply: { ok: true, version_loaded } }).via()).version_loaded, version_loaded);
+  const no = await banco({ apply: { ok: false, error: { kind: 'panel_not_open', detail: 'x' }, version_loaded } }).via();
+  assert.deepEqual([no.error.kind, no.version_loaded], ['panel_not_open', version_loaded]);
+});

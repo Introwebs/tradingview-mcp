@@ -6,6 +6,7 @@ import { applyBacktest } from '../core/btApply.js';
 import { diagnostica } from '../core/btDiagnosi.js';
 import { eseguiFase } from '../core/btFase.js';
 import { creaRegistro } from '../core/btRegistro.js';
+import { controllaVersione } from '../core/btVersione.js';
 
 export function registerBacktestTools(server) {
   server.tool(
@@ -55,6 +56,24 @@ export function registerBacktestTools(server) {
         const { base, token } = resolveConfig();
         const api = makeApi({ base, token });
         return jsonResult(await applyBacktest(args, { api }));
+      } catch (err) {
+        return jsonResult({ success: false, error: err.message }, true);
+      }
+    }
+  );
+
+  server.tool(
+    'bt_check_version',
+    'Dice se la strategia sul grafico ha il codice di una versione Pine Algos, senza aprire l\'editor. Sola lettura: non cambia il grafico e non salva script. ok true = stesso codice; false = un altro codice; null = uno dei due codici non si legge (il perché è in motivo). script_id e tv_version dicono cosa c\'è sul grafico. bt_apply e bt_grind fanno già questo controllo da soli.',
+    {
+      version_id: z.number().int().describe('Id della versione Pine Algos attesa sul grafico'),
+      entity_id: z.string().optional().describe('entity_id della strategia (da chart_get_state). Senza, l\'unica strategia sul grafico'),
+    },
+    async (args) => {
+      try {
+        const { base, token } = resolveConfig();
+        const api = makeApi({ base, token });
+        return jsonResult(await controllaVersione(args, { api }));
       } catch (err) {
         return jsonResult({ success: false, error: err.message }, true);
       }

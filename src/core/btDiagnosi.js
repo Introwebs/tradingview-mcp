@@ -25,7 +25,12 @@ export async function diagnostica({ analysis_id, backtest_id, command_id = null 
 
   await nota(`Riproduco il backtest #${backtest_id} su TradingView`);
   const applicato = await applyBacktest({ backtest_id, command_id }, { api });
-  if (!applicato.ok) return { ok: false, error: applicato.error };
+  // Se la replica ha cambiato la versione sul grafico, lo dice anche la diagnosi.
+  const versione = {
+    ...(applicato.version_loaded && { version_loaded: applicato.version_loaded }),
+    ...(applicato.version_warning && { version_warning: applicato.version_warning }),
+  };
+  if (!applicato.ok) return { ok: false, error: applicato.error, ...versione };
 
   const bt = await api.getBacktest(backtest_id);
   const tf = String(bt.timeframe);
@@ -77,5 +82,5 @@ export async function diagnostica({ analysis_id, backtest_id, command_id = null 
   const esito = await api.putMeasurements(analysis_id, misure);
   if (!esito.ok) return fail('measurements_rejected', esito.message);
 
-  return { ok: true, analysis_id, period: misure.period, candles: misure.candles, unit: unita, checks, tables };
+  return { ok: true, analysis_id, period: misure.period, candles: misure.candles, unit: unita, checks, tables, ...versione };
 }

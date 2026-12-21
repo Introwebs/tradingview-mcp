@@ -519,3 +519,71 @@ test('deep_backtest_error con altro testo → rimedio invariato (riavvia Trading
   const out = await applyBacktest({ backtest_id: 263 }, deps);
   assert.match(out.error.detail, /Riavvia TradingView/);
 });
+
+// --- La versione della strategia -----------------------------------------------------------------
+
+const BT_VER = { ...BT, project_version: { id: 16, version_number: '1.6.0' } };
+
+test('versione diversa che non si riesce a mettere → version_mismatch, e il grafico non si tocca', async () => {
+  const { deps, seen, chart } = makeDeps({ bt: BT_VER });
+  let visibilita = 0;
+  deps.ensureVisibleFor = async () => { visibilita += 1; return { found: true, visible: true }; };
+  deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+  deps.caricaVersione = async () => ({ ok: false, motivo: 'nessuna versione salvata ha quel codice' });
+  const out = await applyBacktest({ backtest_id: 1056 }, deps);
+  assert.equal(out.error.kind, 'version_mismatch');
+  assert.match(out.error.detail, /Il backtest è della 1\.6\.0, sul grafico c'è un altro codice/);
+  assert.match(out.error.detail, /Cosa fare/);
+  assert.deepEqual([seen.setInputs.length, seen.periodi.length, chart.symbol, visibilita], [0, 0, 'EURUSD', 0]);
+});
+
+test('versione diversa caricata → tutto usa il nuovo studio, e lo dicono console e risultato', async () => {
+  const { deps, seen } = makeDeps({ bt: BT_VER });
+  const chiesti = { info: [], valori: [], set: [], report: [], carica: null };
+  const spia = (nome, chiave, id = (a) => a) => { const vero = deps[nome]; deps[nome] = async (a) => { chiesti[chiave].push(id(a)); return vero(a); }; };
+  spia('readInputsInfo', 'info'); spia('readInputValues', 'valori'); spia('setInputs', 'set', (a) => a.entity_id); spia('readReportFor', 'report');
+  deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+  deps.caricaVersione = async (a) => { chiesti.carica = a; return { ok: true, entity_id: 'ent-2', tv_version: '2.0', version_number: '1.6.0' }; };
+  const out = await applyBacktest({ backtest_id: 1056 }, deps);
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.equal(out.entity_id, 'ent-2');
+  assert.deepEqual([chiesti.carica.script_id, chiesti.carica.version_id, chiesti.carica.entity_id], ['USER;a', 16, 'ent-1']);
+  for (const k of ['info', 'valori', 'set']) assert.deepEqual([...new Set(chiesti[k])], ['ent-2'], k);
+  assert.equal(chiesti.report.includes('ent-1'), false);
+  assert.deepEqual(out.version_loaded, { version_number: '1.6.0', tv_version: '2.0', tv_version_prima: '3.0', entity_id: 'ent-2' });
+  assert.match(seen.progress.join('\n'), /adesso c'è la 1\.6\.0/);
+});
+
+test('dopo aver caricato la versione, anche un fermo dice cosa c e adesso sul grafico', async () => {
+  const { deps } = makeDeps({ bt: BT_VER });
+  deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+  deps.caricaVersione = async () => ({ ok: true, entity_id: 'ent-2', tv_version: '2.0' });
+  deps.ensureTesterPanel = async () => ({ ok: false, error: 'chiuso' });
+  const out = await applyBacktest({ backtest_id: 1056 }, deps);
+  assert.deepEqual([out.error.kind, out.version_loaded.version_number], ['panel_not_open', '1.6.0']);
+});
+
+test('codice non leggibile → si prosegue con un avviso, e restano i controlli sugli input', async () => {
+  const { deps, seen } = makeDeps({ bt: BT_VER });
+  let caricate = 0;
+  deps.verificaVersione = async () => ({ ok: null, motivo: 'TradingView non risponde' });
+  deps.caricaVersione = async () => { caricate += 1; return { ok: true }; };
+  const out = await applyBacktest({ backtest_id: 1056 }, deps);
+  assert.deepEqual([out.ok, caricate], [true, 0]);
+  assert.match(out.version_warning, /1\.6\.0.*TradingView non risponde/);
+  assert.match(seen.progress[0], /Non ho potuto verificare/);
+
+  const b = makeDeps({ bt: { ...BT_VER, inputs: { 'Filtro nuovo': true } } });
+  b.deps.verificaVersione = deps.verificaVersione;
+  const fermo = await applyBacktest({ backtest_id: 1056 }, b.deps);
+  assert.equal(fermo.error.kind, 'version_mismatch');
+  assert.match(fermo.error.detail, /Filtro nuovo/);
+});
+
+test('piattaforma senza project_version → nessuna verifica', async () => {
+  const { deps } = makeDeps();
+  deps.verificaVersione = async () => { throw new Error('non deve essere chiamata'); };
+  const out = await applyBacktest({ backtest_id: 1056 }, deps);
+  assert.equal(out.ok, true);
+  assert.equal('version_warning' in out || 'version_loaded' in out, false);
+});

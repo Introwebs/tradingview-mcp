@@ -140,3 +140,11 @@ test('bt_diagnose: due id obbligatori, e la descrizione dice sola lettura e una 
   assert.match(desc, /sola lettura/i);
   assert.match(desc, /una (sola )?(volta|chiamata)/i);
 });
+
+test('bt_check_version: serve la versione, la strategia e facoltativa, e la descrizione dice sola lettura', () => {
+  const s = schemi().bt_check_version;
+  assert.equal(s.safeParse({ version_id: 16 }).success, true);
+  assert.equal(s.safeParse({ version_id: 16, entity_id: 'abc' }).success, true);
+  assert.equal(s.safeParse({ entity_id: 'abc' }).success, false);
+  assert.match(tool('bt_check_version').desc, /sola lettura/i);
+});
