@@ -11,7 +11,10 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
 import vm from 'node:vm';
-import { FIND_MONACO, FIND_IDENTITY, ensurePineEditorOpen, openScript } from '../src/core/pine.js';
+import {
+  FIND_MONACO, FIND_IDENTITY, ensurePineEditorOpen, openScript, getIdentity, getSource, setSource, newScript,
+  readScriptSource,
+} from '../src/core/pine.js';
 
 const FIBER_KEY = '__reactFiber$fake123';
 
@@ -161,22 +164,31 @@ const SCRIPT = [
 /**
  * Pagina finta di TradingView in cui girano gli snippet veri: stato dell'editor in `s`, eventi in
  * `log`. L'orologio e' finto: `sleep` lo fa avanzare.
+ * `tardi` = { identita, identitaA, sporcoA }: dopo l'apertura l'editor carica con ritardo (ms), come
+ * dal vivo: identita' null e pulsante Salva "pulito" finche' lo script non arriva.
  */
 function pagina({
   aperto = false, identita = null, classe = 'x saved-abc', servizio = true, senzaScript = true,
   pulsante = false, menu = false, finestra = true, scripts = SCRIPT, erroreElenco = false,
-  apre = (rif) => rif.scriptIdPart,
+  apre = (rif) => rif.scriptIdPart, tardi = null, crea = true, estranei = false,
 } = {}) {
   const s = { aperto, identita, classe, righe: false, vociMenu: false, menuProdotti: false };
   const log = [];
   const aperture = [];
   let t = 0;
+  let apertoA = null;
+  const testo = { v: 'riga 1\nriga 2' };
 
   const identitaDi = (id) => {
     const x = scripts.find((y) => y.scriptIdPart === id);
     return x ? { ...x, pineVersion: 6 } : null;
   };
-  const apri = (evento) => { log.push(evento); s.aperto = true; };
+  const apri = (evento) => { log.push(evento); s.aperto = true; apertoA = t; if (tardi) s.identita = null; };
+  const carica = () => {
+    if (!tardi || apertoA === null) return;
+    if (t - apertoA >= tardi.identitaA) s.identita = tardi.identita;
+    if (tardi.sporcoA != null && t - apertoA >= tardi.sporcoA) s.classe = 'x unsaved-abc';
+  };
   const visibile = { offsetParent: {}, offsetWidth: 900, offsetHeight: 700 };
 
   const svc = {
@@ -190,7 +202,7 @@ function pagina({
       }
       log.push(`servizio:${rif.scriptIdPart}@${rif.version}`);
       const id = apre(rif);
-      if (id) { s.aperto = true; s.identita = identitaDi(id); s.classe = 'x saved-abc'; }
+      if (id) { apertoA = null; s.aperto = true; s.identita = identitaDi(id); s.classe = 'x saved-abc'; }
     },
   };
   const moduli = servizio ? {
@@ -200,7 +212,7 @@ function pagina({
   const q = (id) => moduli[id].exports;
   q.m = Object.fromEntries(Object.entries(moduli).map(([id, m]) => [id, new Function(`/* ${m.src} */`)]));
 
-  const editor = { getDomNode: () => visibile, getValue: () => 'riga 1\nriga 2' };
+  const editor = { getDomNode: () => visibile, getValue: () => testo.v, setValue: (v) => { log.push('scrittura'); testo.v = v; } };
   const contenitore = () => ({
     ...visibile,
     parentElement: null,
@@ -215,8 +227,14 @@ function pagina({
     },
   });
   const nodo = (testo, click, attr = {}) => ({
-    ...visibile, textContent: testo, click, getAttribute: (k) => attr[k] ?? null,
+    ...visibile, textContent: testo, click, dispatchEvent() {}, getAttribute: (k) => attr[k] ?? null,
   });
+  const voci = [nodo('Pine Logs', () => log.push('logs')), nodo('Editor Pine', () => apri('voce'))];
+  const estraneo = nodo('Editor Pine', () => log.push('estraneo'));
+  const vociCrea = ['indicator', 'strategy', 'library'].map((tipo) => nodo(tipo, () => {
+    log.push(`crea:${tipo}`);
+    if (crea) { apertoA = null; s.identita = null; s.classe = 'x saved-abc'; testo.v = `//@version=6\n${tipo}("Il mio script")`; }
+  }));
   const bottoneProdotti = nodo('Prodotti', () => { log.push('prodotti'); s.menuProdotti = !s.menuProdotti; });
 
   const document = {
@@ -237,29 +255,37 @@ function pagina({
         }));
       }
       if (sel === '[role="menuitem"]') {
-        return s.vociMenu ? [nodo('Crea', () => {}, { 'aria-haspopup': 'menu' }), nodo('Apri', () => { s.righe = finestra; })] : [];
+        return s.vociMenu ? [nodo('Crea', () => {}, { 'aria-haspopup': 'menu', 'aria-controls': 'sotto' }), nodo('Apri', () => { s.righe = finestra; })] : [];
       }
       if (sel.includes('button') || sel.includes('menuitem')) {
-        const n = [];
+        const n = estranei ? [estraneo] : [];
         if (menu) n.push(bottoneProdotti);
-        if (s.menuProdotti) n.push(nodo('Pine Logs', () => log.push('logs')), nodo('Editor Pine', () => apri('voce')));
+        if (s.menuProdotti) n.push(...voci);
         return n;
       }
       return [];
     },
+    getElementById: (id) => (id === 'sotto' ? { querySelectorAll: () => vociCrea } : null),
   };
 
   const ctx = vm.createContext({
     window: { webpackChunktradingview: { push: (a) => a[2](q) } },
     document,
-    fetch: async () => ({ json: async () => (erroreElenco ? { detail: 'no' } : scripts) }),
+    MouseEvent: class {},
+    fetch: async (url) => ({
+      json: async () => {
+        if (url.includes('/get/')) { log.push(url.split('/get/')[1]); return { source: 'a\nb' }; }
+        return erroreElenco ? { detail: 'no' } : scripts;
+      },
+    }),
   });
   const evaluate = async (e) => {
+    carica();
     const v = await vm.runInContext(e, ctx);
     return v === undefined ? undefined : JSON.parse(JSON.stringify(v));
   };
   return {
-    s, log, aperture,
+    s, log, aperture, testo,
     deps: { evaluate, evaluateAsync: evaluate, sleep: async (ms) => { t += ms; }, now: () => t },
     tempo: () => t,
   };
@@ -296,6 +322,12 @@ describe('ensurePineEditorOpen — servizio interno, poi pulsante, poi menu Prod
 
   test('servizio e pulsante assenti: voce «Editor Pine» del menu Prodotti, non «Pine Logs»', async () => {
     const p = pagina({ servizio: false, menu: true });
+    assert.equal(await ensurePineEditorOpen(p.deps), true);
+    assert.deepEqual(p.log, ['prodotti', 'voce']);
+  });
+
+  test('menu Prodotti: non preme una voce omonima gia\' presente fuori dal menu', async () => {
+    const p = pagina({ servizio: false, menu: true, estranei: true });
     assert.equal(await ensurePineEditorOpen(p.deps), true);
     assert.deepEqual(p.log, ['prodotti', 'voce']);
   });
@@ -344,9 +376,36 @@ describe('openScript — per id, con l\'identita\' verificata', () => {
     assert.deepEqual(p.log, ['servizio']);
   });
 
-  test('editor chiuso che si apre solo insieme a uno script: lo apre per id', async () => {
+  test('editor chiuso che non si apre da solo: rifiuto, senza chiamare open() con lo script', async () => {
     const p = pagina({ senzaScript: false });
-    assert.equal((await openScript({ name: 'ORB' }, p.deps)).script_id, 'USER;orb');
+    await assert.rejects(openScript({ name: 'ORB' }, p.deps), /menu Prodotti.*stella.*«Editor Pine»/);
+    assert.deepEqual(p.log, []);
+  });
+
+  test('stato che cambia un attimo prima di open(): il ricontrollo in pagina accetta solo "pulito"', async () => {
+    for (const [classe, errore] of [['x unsaved-abc', /modifiche non salvate su "ORB"/], ['x altra', /Non so se/]]) {
+      const p = pagina({ aperto: true, identita: ORB });
+      const evaluate = (e) => { if (e.includes('USER;vwap')) p.s.classe = classe; return p.deps.evaluate(e); };
+      await assert.rejects(openScript({ name: 'VWAP New York 15m' }, { ...p.deps, evaluate }), errore);
+      assert.deepEqual(p.log, []);
+    }
+  });
+
+  test('per id: sceglie quello anche se il nome e\' ambiguo; un id inesistente e\' un errore', async () => {
+    const scripts = [...SCRIPT, { scriptIdPart: 'USER;copia', scriptName: 'ORB', scriptTitle: 'ORB', version: '1.0' }];
+    const p = pagina({ aperto: true, scripts });
+    assert.equal((await openScript({ name: 'USER;copia' }, p.deps)).script_id, 'USER;copia');
+    await assert.rejects(openScript({ name: 'USER;cop' }, p.deps), /Nessuno script/);
+  });
+
+  test('gia\' aperto ma a una versione vecchia: lo dice', async () => {
+    const p = pagina({ aperto: true, identita: { ...VWAP, version: '2.0' } });
+    const r = await openScript({ name: 'VWAP New York 15m' }, p.deps);
+    assert.equal(r.version, '2.0');
+    assert.equal(r.latest_version, '3.0');
+    assert.match(r.nota, /versione 2\.0.*3\.0/);
+    const agg = await openScript({ name: 'VWAP New York 15m' }, pagina({ aperto: true, identita: VWAP }).deps);
+    assert.equal('nota' in agg, false);
   });
 
   test('script gia\' aperto: successo senza riaprirlo', async () => {
@@ -386,7 +445,7 @@ describe('openScript — per id, con l\'identita\' verificata', () => {
     const scripts = [...SCRIPT, { scriptIdPart: 'USER;copia', scriptName: 'Copia', scriptTitle: 'ORB', version: '1.0' }];
     const p = pagina({ aperto: true, identita: ORB, scripts });
     await assert.rejects(openScript({ name: 'ORB' }, p.deps), (e) => {
-      for (const x of ['"ORB"', 'USER;orb', '"Copia"', 'USER;copia']) assert.ok(e.message.includes(x), `${x}: ${e.message}`);
+      for (const x of ['"ORB"', 'USER;orb', '"Copia"', 'USER;copia', 'passa l\'id']) assert.ok(e.message.includes(x), `${x}: ${e.message}`);
       return true;
     });
     assert.deepEqual(p.log, []);
@@ -397,7 +456,8 @@ describe('openScript — per id, con l\'identita\' verificata', () => {
     for (const name of ['Script n1', 'script n1.']) {
       const p = pagina({ aperto: true, scripts: tanti });
       await assert.rejects(openScript({ name }, p.deps), (e) => {
-        for (const x of tanti) assert.ok(e.message.includes(x.scriptName), x.scriptName);
+        for (const x of tanti) assert.ok(e.message.includes(x.scriptName) && e.message.includes(x.scriptTitle), x.scriptName);
+        assert.ok(!e.message.includes('USER;'), 'solo nomi, niente id');
         return true;
       });
       assert.deepEqual(p.log, []);
@@ -423,5 +483,106 @@ describe('openScript — per id, con l\'identita\' verificata', () => {
     assert.equal(r.script_id, 'USER;orb');
     assert.equal(r.source, 'editor_ui');
     assert.deepEqual(p.log, ['finestra:USER;orb']);
+  });
+});
+
+describe('editor appena aperto: si attende che lo script sia caricato', () => {
+  const lento = (extra = {}) => pagina({ tardi: { identita: ORB, identitaA: 800, ...extra } });
+
+  test('getIdentity: identita\' in ritardo e modifiche che compaiono dopo', async () => {
+    const r = await getIdentity(lento({ sporcoA: 1000 }).deps);
+    assert.equal(r.identity.script_id, 'USER;orb');
+    assert.equal(r.is_new_unsaved, false);
+    assert.equal(r.has_unsaved_changes, true);
+  });
+
+  test('getSource e setSource vedono l\'identita\' vera, non "script nuovo"', async () => {
+    assert.equal((await getSource(lento().deps)).identity.script_id, 'USER;orb');
+    const p = lento();
+    assert.equal((await setSource({ source: 'x', expect_script_id: 'USER;orb' }, p.deps)).identity.script_id, 'USER;orb');
+    const q = lento();
+    await assert.rejects(setSource({ source: 'x', expect_script_id: 'USER;vwap' }, q.deps), /Identity mismatch/);
+    assert.ok(!q.log.includes('scrittura'));
+  });
+
+  test('openScript: una bozza che risulta modificata solo dopo il caricamento ferma l\'apertura', async () => {
+    const p = lento({ sporcoA: 1000 });
+    await assert.rejects(openScript({ name: 'VWAP New York 15m' }, p.deps), /modifiche non salvate su "ORB"/);
+    assert.deepEqual(p.log, ['servizio']);
+  });
+
+  test('script nuovo mai salvato: dopo circa 2 s si prosegue, identita\' null', async () => {
+    const p = pagina();
+    const r = await getIdentity(p.deps);
+    assert.equal(r.identity, null);
+    assert.equal(r.has_unsaved_changes, false);
+    assert.ok(p.tempo() >= 2000 && p.tempo() < 4000, String(p.tempo()));
+  });
+
+  test('editor gia\' aperto: nessuna attesa', async () => {
+    const p = pagina({ aperto: true, identita: ORB });
+    await getIdentity(p.deps);
+    assert.equal(p.tempo(), 0);
+  });
+});
+
+describe('newScript — la prova di "script nuovo" non puo\' essere un\'identita\' non ancora caricata', () => {
+  test('crea a partire da uno script aperto e da uno mai salvato', async () => {
+    for (const identita of [ORB, null]) {
+      const p = pagina({ aperto: true, identita });
+      const r = await newScript({ type: 'strategy' }, p.deps);
+      assert.equal(r.identity, null);
+      assert.match(r.template, /strategy\(/);
+      assert.deepEqual(p.log, ['crea:strategy']);
+    }
+  });
+
+  test('editor appena aperto con modifiche tardive o stato ignoto: rifiuto, il menu non si tocca', async () => {
+    for (const p of [
+      pagina({ tardi: { identita: ORB, identitaA: 800, sporcoA: 1000 } }),
+      pagina({ identita: ORB, classe: 'x altra' }),
+    ]) {
+      await assert.rejects(newScript({ type: 'strategy' }, p.deps), /unsaved changes|modifiche non salvate/);
+      assert.deepEqual(p.log, ['servizio']);
+    }
+  });
+
+  test('l\'identita\' arriva oltre l\'attesa e la creazione non ha effetto: errore, mai "creato"', async () => {
+    for (const identitaA of [2700, 4000]) {
+      const p = pagina({ tardi: { identita: ORB, identitaA }, crea: false });
+      await assert.rejects(newScript({ type: 'strategy' }, p.deps), /Create-new did not take/);
+    }
+  });
+
+  test('la creazione non ha effetto su uno script mai salvato: errore', async () => {
+    const p = pagina({ aperto: true, crea: false });
+    await assert.rejects(newScript({ type: 'strategy' }, p.deps), /Create-new did not take/);
+  });
+});
+
+describe('readScriptSource — mai il primo di piu\' script', () => {
+  const scripts = [
+    { scriptIdPart: 'USER;a', scriptName: 'Alfa', scriptTitle: 'Uno', version: '1.0' },
+    { scriptIdPart: 'USER;b', scriptName: 'ALFA', scriptTitle: 'Due', version: '2.0' },
+    { scriptIdPart: 'USER;c', scriptName: 'Beta', scriptTitle: 'Uno', version: '3.0' },
+  ];
+
+  test('prima la corrispondenza esatta, poi senza maiuscole; id accettato', async () => {
+    for (const [name, id] of [['ALFA', 'USER;b'], ['Alfa', 'USER;a'], ['beta', 'USER;c'], ['due', 'USER;b'], ['USER;c', 'USER;c']]) {
+      const p = pagina({ scripts });
+      const r = await readScriptSource({ name }, p.deps);
+      assert.equal(r.script_id, id, name);
+      assert.equal(r.source, 'a\nb');
+      assert.equal(r.lines, 2);
+      assert.equal(p.log.length, 1);
+      assert.equal(p.s.aperto, false);
+    }
+  });
+
+  test('piu\' corrispondenze: errore con gli id; nessuna: errore', async () => {
+    for (const name of ['alfa', 'Uno']) {
+      await assert.rejects(readScriptSource({ name }, pagina({ scripts }).deps), /USER;a.*passa l'id/);
+    }
+    await assert.rejects(readScriptSource({ name: 'Alf' }, pagina({ scripts }).deps), /Nessuno script/);
   });
 });

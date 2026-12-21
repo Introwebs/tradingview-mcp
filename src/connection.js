@@ -50,7 +50,18 @@ export function requireFinite(value, name) {
   return n;
 }
 
+/**
+ * Nei test (`node --test`) nessuno deve raggiungere la TradingView vera: un test che dimentica le
+ * dipendenze finte la piloterebbe davvero. Solo i test e2e danno il consenso, con TV_TEST_LIVE=1.
+ */
+export function bloccaNeiTest() {
+  if (process.env.NODE_TEST_CONTEXT && !process.env.TV_TEST_LIVE) {
+    throw new Error('Accesso a TradingView bloccato nei test: passa dipendenze finte, oppure imposta TV_TEST_LIVE=1 per i test dal vivo.');
+  }
+}
+
 export async function getClient() {
+  bloccaNeiTest();
   if (client) {
     try {
       // Quick liveness check
@@ -65,6 +76,7 @@ export async function getClient() {
 }
 
 export async function connect(targetId = null) {
+  bloccaNeiTest();
   let lastError;
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     try {

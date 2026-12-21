@@ -1,7 +1,7 @@
 /**
  * Core health/discovery/launch logic.
  */
-import { getClient, getTargetInfo, evaluate, CDP_HOST, CDP_PORT } from '../connection.js';
+import { getClient, getTargetInfo, evaluate, bloccaNeiTest, CDP_HOST, CDP_PORT } from '../connection.js';
 import { leggiStatoTester } from './btPanel.js';
 import { existsSync, cpSync, rmSync, readdirSync } from 'fs';
 import { execSync, spawn } from 'child_process';
@@ -288,6 +288,7 @@ function _copyMsixPackageLocal(tvPath, { cpSync, rmSync, readdirSync, existsSync
 }
 
 export async function launch({ port, kill_existing, _deps } = {}) {
+  if (!_deps) bloccaNeiTest(); // senza dipendenze finte chiuderebbe e riavvierebbe TradingView
   const deps = _resolveLaunchDeps(_deps);
   const cdpPort = port || CDP_PORT;
   const killFirst = kill_existing !== false;

@@ -23,6 +23,9 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import CDP from 'chrome-remote-interface';
 
+// Consenso a raggiungere TradingView (vedi bloccaNeiTest in src/connection.js): vale solo per questo file.
+process.env.TV_TEST_LIVE = '1';
+
 let client;
 let Runtime;
 let Input;

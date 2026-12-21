@@ -94,14 +94,14 @@ register('pine', {
       },
     }],
     ['open', {
-      description: 'Open a saved Pine Script by its exact name or title',
+      description: 'Open a saved Pine Script by its exact name, title or id (USER;...)',
       handler: (opts, positionals) => {
         if (!positionals[0]) throw new Error('Script name required. Usage: tv pine open "My Script"');
         return core.openScript({ name: positionals.join(' ') });
       },
     }],
     ['read', {
-      description: 'Read a saved script\'s source without touching the editor buffer',
+      description: 'Read a saved script\'s source by name, title or id, without touching the editor buffer',
       handler: (opts, positionals) => {
         if (!positionals[0]) throw new Error('Script name required. Usage: tv pine read "My Script"');
         return core.readScriptSource({ name: positionals.join(' ') });

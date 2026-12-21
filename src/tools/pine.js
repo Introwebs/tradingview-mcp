@@ -58,15 +58,15 @@ export function registerPineTools(server) {
     catch (err) { return jsonResult({ success: false, error: err.message }, true); }
   });
 
-  server.tool('pine_open', 'Really open a saved Pine Script in the editor (latest saved version, by id), matching the script name or its title EXACTLY, and verify the editor identity is the requested script. Already open → success without reopening it. Refuses when the editor has unsaved changes (or cannot tell), and when several saved scripts match (lists names and ids). Returns script_id — pass it to pine_set_source/pine_save as expect_script_id.', {
-    name: z.string().describe('Exact name or title of the saved script to open'),
+  server.tool('pine_open', 'Really open a saved Pine Script in the editor (latest saved version, by id), matching the script name or its title EXACTLY (or its id, USER;…), and verify the editor identity is the requested script. Already open → success without reopening it (nota says when it is not the latest saved version). Refuses when the editor has unsaved changes (or cannot tell), and when several saved scripts match (lists names and ids: call again with the id as name). Returns script_id — pass it to pine_set_source/pine_save as expect_script_id.', {
+    name: z.string().describe('Exact name or title of the saved script to open, or its id (USER;…)'),
   }, async ({ name }) => {
     try { return jsonResult(await core.openScript({ name })); }
     catch (err) { return jsonResult({ success: false, error: err.message }, true); }
   });
 
   server.tool('pine_read_script', 'Read a saved script\'s source WITHOUT touching the editor buffer (fetched from pine-facade). Use this to look at another script during a write session — pine_open would move the editor and put the pending write at risk.', {
-    name: z.string().describe('Exact name of the saved script to read'),
+    name: z.string().describe('Name or title of the saved script to read (exact match first, then ignoring case; several matches → error with ids), or its id (USER;…)'),
   }, async ({ name }) => {
     try { return jsonResult(await core.readScriptSource({ name })); }
     catch (err) { return jsonResult({ success: false, error: err.message }, true); }

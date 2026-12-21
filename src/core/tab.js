@@ -10,12 +10,13 @@
  * (Approach from issue #155 and PR #163, verified on Desktop 3.1.0.)
  */
 import CDP from 'chrome-remote-interface';
-import { getClient, reconnectTo, CDP_HOST, CDP_PORT } from '../connection.js';
+import { getClient, reconnectTo, bloccaNeiTest, CDP_HOST, CDP_PORT } from '../connection.js';
 
 /**
  * List all open chart tabs (CDP page targets).
  */
 export async function list() {
+  bloccaNeiTest();
   const resp = await fetch(`http://${CDP_HOST}:${CDP_PORT}/json/list`);
   const targets = await resp.json();
 
@@ -41,6 +42,7 @@ export async function list() {
  * is the one whose DOM actually contains `.tabs-container .tab`.
  */
 async function withShell(fn) {
+  bloccaNeiTest();
   const resp = await fetch(`http://${CDP_HOST}:${CDP_PORT}/json/list`);
   const targets = await resp.json();
   const candidates = targets.filter(t => t.type === 'page' && /\/window\/index\.html/i.test(t.url || ''));
@@ -71,6 +73,7 @@ async function withShell(fn) {
 
 /** Check whether a CDP page target is the visible one. */
 async function isTargetVisible(targetId) {
+  bloccaNeiTest();
   let c = null;
   try {
     c = await CDP({ host: CDP_HOST, port: CDP_PORT, target: targetId });
@@ -85,6 +88,7 @@ async function isTargetVisible(targetId) {
 
 /** Find an open new-tab landing page target (shows the layout picker). */
 async function findLandingTarget() {
+  bloccaNeiTest();
   const resp = await fetch(`http://${CDP_HOST}:${CDP_PORT}/json/list`);
   const targets = await resp.json();
   return targets.find(t => t.type === 'page' && t.title === 'New tab') || null;
@@ -92,6 +96,7 @@ async function findLandingTarget() {
 
 /** Run fn with an eval helper attached to a specific target. */
 async function withTarget(targetId, fn) {
+  bloccaNeiTest();
   let c = null;
   try {
     c = await CDP({ host: CDP_HOST, port: CDP_PORT, target: targetId });
