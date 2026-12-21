@@ -26,7 +26,7 @@ import {
   readPeriodReport as realReadPeriodReport,
   reportObsoleto as realReportObsoleto,
 } from './btPanel.js';
-import { readDeepState as realReadDeepState, rimedioRifiutoTv } from './btDeep.js';
+import { readDeepState as realReadDeepState, rimedioRifiutoTv, spiegaReportMancante } from './btDeep.js';
 import {
   readInputsInfo as realReadInputsInfo,
   readInputValues as realReadInputValues,
@@ -631,11 +631,11 @@ export async function eseguiFase(opts, deps = {}) {
             case 'report_prima':
             case 'report_dopo': {
               const rifiuto = m.sinc.motivo === 'errore_tradingview';
-              const cosa = rifiuto ? `TradingView ha rifiutato il backtest esteso ("${m.sinc.errore}")` : `il report del backtest esteso non e' arrivato (${m.sinc.motivo})`;
+              const cosa = rifiuto ? `TradingView ha rifiutato il backtest esteso ("${m.sinc.errore}")` : spiegaReportMancante(m.sinc.motivo).cosa;
               stop = {
                 kind: rifiuto ? 'deep_backtest_error' : 'report_not_synced',
                 detail: `${cosa}: non c'e' un report da misurare e nessuna prova e' stata registrata con numeri non suoi. La prova ${prova.key} resta da rifare.`
-                  + `${rifiuto ? ` ${rimedioRifiutoTv(m.sinc.errore)} e richiama` : ' Controlla il tester su TradingView e richiama'} bt_phase con phase_id ${esito.phase_id}: riparte dalle prove mancanti.`,
+                  + `${rifiuto ? ` ${rimedioRifiutoTv(m.sinc.errore)} e richiama` : ` ${spiegaReportMancante(m.sinc.motivo).rimedio}, poi richiama`} bt_phase con phase_id ${esito.phase_id}: riparte dalle prove mancanti.`,
               };
               break;
             }

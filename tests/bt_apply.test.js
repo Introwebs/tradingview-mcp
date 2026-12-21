@@ -617,3 +617,22 @@ test('strategia in errore: di un altra versione si sostituisce; giusta, non veri
     assert.deepEqual([out.error?.kind, caricate], ['strategy_in_error', 0]);
   }
 });
+
+test('versione caricata e richiesta che tarda o non parte: metriche nuove o fermo, mai le vecchie', async () => {
+  const metriche = (p, i) => ({ net_profit: i.ver * 1000, net_profit_percent: 0.01, max_drawdown: 10, max_drawdown_percent: 0.005, profit_factor: 1.5, total_trades: i.ver * 100, percent_profitable: 0.5 });
+  for (const [ritardo, atteso] of [[12000, 'nuove'], [40000, 'fermo'], [Infinity, 'fermo']]) {
+    const tv = creaTesterFinto({ periodo: P4E, inputs: { in_0: 2, in_40: 10000, ver: 3 }, durataMs: 5000, requestIdIniziale: 7, metriche });
+    const { deps } = depsEsteso(tv, { ...btEsteso(tv, 2), total_trades: 200, net_profit: 2000, project_version: BT_VER.project_version });
+    // Pannello chiuso all'inizio: finche' non si apre il modello del tester non c'e'.
+    let aperto = false;
+    deps.ensureTesterPanel = async () => { aperto = true; return { ok: true }; };
+    deps.readDeepState = async () => (aperto ? tv.readDeepState() : { found: false });
+    deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+    deps.caricaVersione = async () => { tv.cambiaVersione(2, ritardo); return { ok: true, entity_id: 'ent-2', tv_version: '2.0' }; };
+    const out = await applyBacktest({ backtest_id: 263 }, deps);
+    if (atteso === 'nuove') { assert.equal(out.metrics?.total_trades, 200, JSON.stringify(out)); continue; }
+    assert.deepEqual([out.ok, out.error?.kind, 'metrics' in out], [false, 'report_not_synced', false], String(ritardo));
+    assert.match(out.error.detail, /non ha ricalcolato.*Aggiorna report/);
+    assert.doesNotMatch(out.error.detail, /richiesta_non_partita/);
+  }
+});

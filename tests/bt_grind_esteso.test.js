@@ -236,7 +236,7 @@ test('richiesta che non atterra in tempo: report_not_synced, niente numeri regis
 
   assert.equal(finalized.length, 0);
   assert.equal(out.stopped_reason?.kind, 'report_not_synced');
-  assert.match(out.stopped_reason.detail, /timeout/);
+  assert.match(out.stopped_reason.detail, /non è arrivato in tempo/);
   assert.match(reclaimed[0].motivo, /report_not_synced: timeout/);
 });
 
@@ -263,5 +263,26 @@ test('versione caricata, stesso periodo e stessi input: si registra il report de
     assert.equal(finalized.length, 2);
     if (leggibile) assert.deepEqual(finalized.map((f) => f.payload.total_trades), [200, 200]);
     assert.equal(richiesteAlCarico, 7);
+  }
+});
+
+test('versione caricata e richiesta che tarda o non parte: numeri nuovi o fermo, mai i vecchi', async () => {
+  for (const [ritardo, atteso] of [[12000, 'nuovi'], [40000, 'fermo'], [Infinity, 'fermo']]) {
+    const tv = creaTesterFinto({ periodo: P4, inputs: { ...BASE, ver: 3 }, durataMs: 5000, requestIdIniziale: 7, metriche: metricheVersione });
+    const { deps, finalized, reclaimed, failed } = depsEsteso({ tv, runs: [run(1, 2, P4, { expected_version: { id: 16, version_number: '1.6.0' } })] });
+    deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+    deps.caricaVersione = async () => { tv.cambiaVersione(2, ritardo); return { ok: true, entity_id: 'ent2', tv_version: '2.0' }; };
+
+    const out = await grindSession({ session_id: 36, entity_id: 'ent1' }, deps);
+
+    if (atteso === 'nuovi') {
+      assert.equal(out.stopped_reason, null);
+      assert.deepEqual(finalized.map((f) => f.payload.total_trades), [200]);
+      continue;
+    }
+    assert.equal(out.stopped_reason?.kind, 'report_not_synced', String(ritardo));
+    assert.match(out.stopped_reason.detail, /non ha ricalcolato.*Aggiorna report/);
+    assert.doesNotMatch(out.stopped_reason.detail + reclaimed[0].motivo, /richiesta_non_partita/);
+    assert.deepEqual([finalized.length, reclaimed.length, failed.length], [0, 1, 0]);
   }
 });

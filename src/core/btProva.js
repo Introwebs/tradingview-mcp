@@ -8,7 +8,7 @@
  * sempre. Il corpo di `misuraProva` e' quello del ciclo di grindSession, spostato senza riscriverlo.
  */
 import { rischioDalReportDelPeriodo } from './btPanel.js';
-import { sincronizzaReport, riferimentoRichiesta } from './btDeep.js';
+import { sincronizzaReport, riferimentoRichiesta, sincronizzaDopoVersione } from './btDeep.js';
 import { readbackMatches } from './btChart.js';
 import { checkImpliedRate, checkControlRun, resolveInputKeys } from './btCost.js';
 import { fingerprint, detectAnomaly } from './btMetrics.js';
@@ -402,7 +402,9 @@ export async function misuraProva(run, amb) {
   // partita). Se quel riferimento non si e' potuto leggere, non si sincronizza.
   const sincPrima = (ricalcoloAtteso && daSuperare === null)
     ? NON_SINCRONIZZABILE
-    : await sincronizza({ richiestaDopo: daSuperare });
+    : versioneNuova
+      ? await sincronizzaDopoVersione({ sincronizza, aggiornaReport: aggiornaReportSeObsoleto, richiestaDopo: daSuperare })
+      : await sincronizza({ richiestaDopo: daSuperare });
   if (sincPrima.disponibile && sincPrima.deep) {
     if (!sincPrima.ok) { cron.segna('baseline'); return { uscita: 'report_prima', sinc: sincPrima }; }
     if (sincPrima.click > 0) await nota(`run ${run.id}: report obsoleto all'inizio della run, aggiornato prima della baseline`);

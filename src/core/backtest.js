@@ -25,7 +25,7 @@ import {
   readPeriodReport as realReadPeriodReport,
   reportObsoleto as realReportObsoleto,
 } from './btPanel.js';
-import { readDeepState as realReadDeepState, riferimentoRichiesta, rimedioRifiutoTv } from './btDeep.js';
+import { readDeepState as realReadDeepState, riferimentoRichiesta, rimedioRifiutoTv, spiegaReportMancante } from './btDeep.js';
 import {
   readInputsInfo as realReadInputsInfo,
   readInputValues as realReadInputValues,
@@ -296,10 +296,11 @@ export async function grindSession(opts, deps = {}) {
   // secondo tentativo resta `failed` col motivo vero.
   const fermaReportNonArrivato = async (run, sinc) => {
     const rifiuto = sinc.motivo === 'errore_tradingview';
-    const cosa = rifiuto ? `TradingView ha rifiutato il backtest esteso ("${sinc.errore}")` : `il report del backtest esteso non e' arrivato (${sinc.motivo})`;
+    const mancante = spiegaReportMancante(sinc.motivo);
+    const cosa = rifiuto ? `TradingView ha rifiutato il backtest esteso ("${sinc.errore}")` : mancante.cosa;
     let inCoda = false;
     const primoTentativo = (Number(run.attempts) || 0) < 1;
-    const motivoRun = `${rifiuto ? 'deep_backtest_error' : 'report_not_synced'}: ${rifiuto ? sinc.errore : sinc.motivo}`;
+    const motivoRun = `${rifiuto ? 'deep_backtest_error' : 'report_not_synced'}: ${rifiuto ? sinc.errore : mancante.cosa}`;
     try {
       if (primoTentativo && typeof api.reclaimRun === 'function') { await api.reclaimRun(run.id, `${motivoRun} — rimessa in coda`); inCoda = true; }
       else { await api.markFailed(run.id, motivoRun); failed++; }
@@ -308,10 +309,10 @@ export async function grindSession(opts, deps = {}) {
       kind: rifiuto ? 'deep_backtest_error' : 'report_not_synced',
       detail: `${cosa}: non c'e' un report da misurare e nessuna run e' stata registrata con numeri non suoi.`
         + `${inCoda ? ` La run ${run.id} e' tornata in coda.` : ` La run ${run.id} e' segnata fallita con questo motivo.`}`
-        + `${rifiuto ? ` ${rimedioRifiutoTv(sinc.errore)} e rilancia` : ' Controlla il tester su TradingView e rilancia'}: il grind riparte dalle pending.`,
+        + `${rifiuto ? ` ${rimedioRifiutoTv(sinc.errore)} e rilancia` : ` ${mancante.rimedio}, poi rilancia`}: il grind riparte dalle pending.`,
       run_id: run.id, label: run.label ?? null,
     };
-    rows.push({ run_id: run.id, label: run.label ?? null, status: 'failed', error: `${stopped_reason.kind}: ${rifiuto ? sinc.errore : sinc.motivo}${inCoda ? ' (run rimessa in coda)' : ''}`.slice(0, 300) });
+    rows.push({ run_id: run.id, label: run.label ?? null, status: 'failed', error: `${stopped_reason.kind}: ${rifiuto ? sinc.errore : mancante.cosa}${inCoda ? ' (run rimessa in coda)' : ''}`.slice(0, 300) });
     await api.progress(command_id, `⛔ run ${run.id}: ${cosa} — mi fermo`);
   };
 

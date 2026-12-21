@@ -279,6 +279,39 @@ export async function riferimentoRichiesta({
   }
 }
 
+/** Vero se l'errore del backtest esteso dice che lo studio e' corrotto, non che la richiesta e' respinta. */
+export const studioCorrotto = (errore) => /can'?t parse pine/i.test(String(errore ?? ''));
+
+/**
+ * La prima sincronizzazione dopo aver caricato un'altra VERSIONE: qui la richiesta nuova e' obbligatoria.
+ *
+ * Con `senza_richiesta` il pannello mostra ancora i numeri della versione di prima, e niente a valle
+ * se ne accorgerebbe. Si prova una volta "Aggiorna report" e si riaspetta; se non parte ancora niente
+ * l'esito e' un fermo, `richiesta_non_partita`. Ogni altro esito passa com'e'.
+ */
+export async function sincronizzaDopoVersione({ sincronizza, aggiornaReport, richiestaDopo }) {
+  const prima = await sincronizza({ richiestaDopo });
+  if (prima.attuale !== 'senza_richiesta') return prima;
+  await aggiornaReport();
+  const dopo = await sincronizza({ richiestaDopo });
+  return dopo.attuale === 'senza_richiesta' ? { ...dopo, ok: false, motivo: 'richiesta_non_partita' } : dopo;
+}
+
+/** Perche' il report non c'e' e cosa fare, in parole, per un `motivo` di `sincronizzaReport`. */
+export function spiegaReportMancante(motivo) {
+  if (motivo === 'richiesta_non_partita') {
+    return {
+      cosa: 'TradingView non ha ricalcolato il report',
+      rimedio: 'Nel Tester di strategia premi "Aggiorna report" e aspetta i numeri nuovi (se il pulsante non c\'è, togli la strategia dal grafico e rimettila)',
+    };
+  }
+  const cosa = {
+    timeout: 'il report del backtest esteso non è arrivato in tempo',
+    banner_persistente: 'TradingView continua a dare il report per obsoleto anche dopo averlo aggiornato',
+  }[motivo] ?? `il report del backtest esteso non è arrivato (${motivo})`;
+  return { cosa, rimedio: 'Controlla il tester su TradingView' };
+}
+
 /**
  * Il rimedio da dire all'utente quando TradingView rifiuta il backtest esteso. Con "Can't parse
  * pine" lo studio e' corrotto (di solito da un input scritto male) e riavviare TradingView non lo
@@ -286,7 +319,7 @@ export async function riferimentoRichiesta({
  * ancora ok, quindi il testo dell'errore e' l'unico segnale.
  */
 export function rimedioRifiutoTv(errore) {
-  return /can'?t parse pine/i.test(String(errore ?? ''))
+  return studioCorrotto(errore)
     ? 'Togli la strategia dal grafico e rimettila'
     : 'Riavvia TradingView';
 }

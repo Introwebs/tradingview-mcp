@@ -31,7 +31,7 @@ import {
 } from './backtest.js';
 import { resolveStrategyEntity, resolveInputKeys } from './btCost.js';
 import { fingerprint } from './btMetrics.js';
-import { rimedioRifiutoTv } from './btDeep.js';
+import { rimedioRifiutoTv, sincronizzaDopoVersione, spiegaReportMancante } from './btDeep.js';
 import { portaVersione, verificaVersione as realVerificaVersione, caricaVersione as realCaricaVersione } from './btVersione.js';
 
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -148,7 +148,7 @@ export async function applyBacktest(opts, deps = {}) {
   const NON_SINCRONIZZABILE = { disponibile: false };
   const reportNonArrivato = (sinc) => (sinc.motivo === 'errore_tradingview'
     ? ['deep_backtest_error', `TradingView ha rifiutato il backtest esteso ("${sinc.errore}"): il report non esiste, quindi le metriche non sono leggibili. ${rimedioRifiutoTv(sinc.errore)} e rilancia.`]
-    : ['report_not_synced', `il report del backtest esteso non e' arrivato (${sinc.motivo}): le metriche sul pannello sono di una configurazione precedente. Controlla il tester su TradingView e rilancia.`]);
+    : ['report_not_synced', `${spiegaReportMancante(sinc.motivo).cosa}: le metriche sul pannello sono di una configurazione precedente. ${spiegaReportMancante(sinc.motivo).rimedio}, poi rilancia.`]);
 
   const bt = await api.getBacktest(backtest_id);
   if (!bt) return fail('backtest_not_found', `backtest #${backtest_id} non trovato`);
@@ -166,6 +166,9 @@ export async function applyBacktest(opts, deps = {}) {
   // SUO id. Codice non leggibile o piattaforma senza `project_version`: restano i controlli sotto.
   let richiestaPrimaDellaVersione; // definita solo se si carica una versione; null = non leggibile
   if (bt.project_version?.id) {
+    // Il riferimento sta nel pannello del tester: chiuso, non si leggerebbe, e dopo il carico non ci
+    // sarebbe modo di pretendere un report nuovo. Se non si apre lo dice il controllo piu' sotto.
+    try { await ensureTesterPanel(); } catch { /* idem */ }
     const richiesta = await richiestaCorrente();
     const v = await portaVersione(
       { entity_id, versione: bt.project_version, soggetto: 'Il backtest è' },
@@ -255,7 +258,9 @@ export async function applyBacktest(opts, deps = {}) {
   const daSuperare = contesto.contestoCambiato ? reqPrimaDelContesto : versioneNuova ? richiestaPrimaDellaVersione : null;
   const sincPrima = (ricalcoloAtteso && daSuperare === null)
     ? NON_SINCRONIZZABILE
-    : await sincronizza({ richiestaDopo: daSuperare });
+    : versioneNuova
+      ? await sincronizzaDopoVersione({ sincronizza, aggiornaReport: aggiornaReportSeObsoleto, richiestaDopo: daSuperare })
+      : await sincronizza({ richiestaDopo: daSuperare });
   if (sincPrima.disponibile && sincPrima.deep) {
     if (!sincPrima.ok) return fail(...reportNonArrivato(sincPrima), appliedSoFar());
     // Contesto cambiato ma nessun ricalcolo fatto ne' chiesto: non c'e' prova, resta il rinfresco di prima.

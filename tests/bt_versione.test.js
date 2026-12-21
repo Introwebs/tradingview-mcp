@@ -338,3 +338,16 @@ test('la vecchia non si legge ma e ancora sul grafico → non vale come tolta', 
   assert.equal((await caricaVersione(CARICA, deps(p))).ok, false);
   assert.deepEqual(p.studi(), [['old', '3.0']]);
 });
+
+test('Proprieta leggibili ma tester fermo su Can t parse pine → non passano; con un altro rifiuto si', async () => {
+  for (const [error, passano] of [["Can't parse pine", false], ['not_allowed', true]]) {
+    const p = pagina();
+    const d = deps(p);
+    const scritti = [];
+    const vero = d.setInputs;
+    d.setInputs = async (a) => { scritti.push(a.inputs); return vero(a); };
+    d.readDeepState = async () => ({ found: true, deep: true, status: 3, error, requestId: 4 });
+    const r = await caricaVersione(CON_PROPRIETA, d);
+    assert.deepEqual([r.ok, r.proprieta_default ?? false, scritti], [true, !passano, passano ? [{ in_1: 5 }] : []], error);
+  }
+});

@@ -13,6 +13,7 @@ import { setInputs as realSetInputs } from './indicators.js';
 import { readInputsInfo, readInputValues, readStrategyLoading, readStudyStatus, readbackMatches } from './btChart.js';
 import { classifyInputs } from './btInputs.js';
 import { resolveInputKeys } from './btCost.js';
+import { readDeepState as realReadDeepState, studioCorrotto } from './btDeep.js';
 
 const CHART_API = 'window.TradingViewApi._activeChartWidgetWV.value()';
 const FACADE = 'https://pine-facade.tradingview.com/pine-facade';
@@ -263,7 +264,7 @@ async function cercaVersione(scriptId, code, evaluate) {
 export async function caricaVersione({ script_id, version_id, entity_id, mantieni_proprieta = false }, deps = {}) {
   const {
     api, evaluate = realEvaluate, setInputs = realSetInputs, sleep = realSleep, now = () => performance.now(),
-    timeoutMs = 45000,
+    timeoutMs = 45000, readDeepState = () => realReadDeepState({ evaluate }),
   } = deps;
   const no = (motivo) => ({ ok: false, motivo });
   const attesa = { evaluate, sleep, now, timeoutMs };
@@ -312,7 +313,11 @@ export async function caricaVersione({ script_id, version_id, entity_id, mantien
     let proprieta = null;
     if (mantieni_proprieta) {
       const letta = await leggiProprieta(entity_id, evaluate);
-      proprietaDefault = letta.vuota || !(await readStudyStatus(entity_id, { evaluate })).ok;
+      // Subito dopo "Can't parse pine" lo studio si dichiara ancora sano e da' valori sbagliati (visto
+      // dal vivo il 21/12/2026): lo dice solo il tester.
+      const tester = await readDeepState();
+      proprietaDefault = letta.vuota || !(await readStudyStatus(entity_id, { evaluate })).ok
+        || (tester?.status === 3 && studioCorrotto(tester.error));
       if (!proprietaDefault) {
         proprieta = letta.proprieta;
         const nonLette = Object.values(proprieta).filter((p) => p.value === null).map((p) => p.name);
