@@ -237,7 +237,7 @@ test('richiesta che non atterra in tempo: report_not_synced, niente numeri regis
   assert.equal(finalized.length, 0);
   assert.equal(out.stopped_reason?.kind, 'report_not_synced');
   assert.match(out.stopped_reason.detail, /non è arrivato in tempo/);
-  assert.match(reclaimed[0].motivo, /report_not_synced: timeout/);
+  assert.match(reclaimed[0].motivo, /report_not_synced: .*non è arrivato in tempo/);
 });
 
 // Il pannello non dice di quale studio sono i numeri: subito dopo il cambio mostra ancora la versione di prima.
