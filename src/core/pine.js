@@ -214,6 +214,87 @@ async function waitFor(expression, ok, { timeoutMs = 8000, intervalMs = 200 } = 
   }
 }
 
+// ── Finestra "Salvare lo script prima di cambiare?" ──
+//
+// TradingView la apre quando si cambia script, a volte anche se il testo e' tornato uguale al modello
+// (visto dal vivo), e aspetta. Resta sopra a tutto anche chiudendo l'editor. Si riconosce dai `name`
+// dei pulsanti, uguali in ogni lingua; altri avvisi usano lo stesso `data-name`, quindi servono entrambi.
+const FINESTRE_SALVARE = `
+  Array.prototype.filter.call(document.querySelectorAll('[data-name="warning-dialog"]'), function(d) {
+    return d.offsetWidth > 0 && d.querySelector('button[name="dontSave"]') && d.querySelector('button[name="cancel"]');
+  })
+`;
+const CONTA_FINESTRE = `(function() { var f = ${FINESTRE_SALVARE}; return f.length; })()`;
+
+// «Annulla» non perde nulla: il contenuto dell'editor resta com'e'. Restituisce quante ce n'erano.
+const ANNULLA_FINESTRA = `
+  (function() {
+    var f = ${FINESTRE_SALVARE};
+    if (f.length === 1) f[0].querySelector('button[name="cancel"]').click();
+    return f.length;
+  })()
+`;
+
+// Risposta alla finestra aperta da un NOSTRO cambio di script. Contenuto riletto e clic stanno nella
+// stessa valutazione: «Non salvare» solo se non c'e' nulla da perdere. A ogni finestra si risponde una
+// volta: mentre sparisce, l'editor sta gia' caricando e il suo stato non dice piu' nulla.
+const RISPONDI_FINESTRA = `
+  (function() {
+    var viste = (window.__paFinestreViste = window.__paFinestreViste || new WeakSet());
+    var f = ${FINESTRE_SALVARE};
+    if (f.length > 1) return { quante: f.length };
+    if (!f.length || viste.has(f[0])) return null;
+    viste.add(f[0]);
+    var modifiche = ${FIND_MODIFICHE};
+    f[0].querySelector(modifiche === false ? 'button[name="dontSave"]' : 'button[name="cancel"]').click();
+    return modifiche === false ? null : { rifiuto: true, modifiche: modifiche };
+  })()
+`;
+
+const troppeFinestre = (n) => `In TradingView ci sono ${n} finestre che chiedono se salvare lo script: non ne tocco nessuna. Rispondi tu e riprova.`;
+
+/**
+ * Chiude con «Annulla» la finestra rimasta aperta da un'operazione precedente.
+ * Restituisce null se la pagina e' libera, altrimenti la frase che dice cosa la occupa.
+ */
+export async function chiudiFinestraRimasta({ evaluate: valuta, sleep: attendi }) {
+  const n = await valuta(ANNULLA_FINESTRA);
+  if (typeof n !== 'number' || n < 1) return null;
+  if (n > 1) return troppeFinestre(n);
+  for (let i = 0; i < 10; i++) {
+    if (await valuta(CONTA_FINESTRE) === 0) return null;
+    await attendi(200);
+  }
+  return 'In TradingView è aperta una finestra che chiede se salvare lo script e non si chiude. Rispondi tu e riprova.';
+}
+
+/** Come waitFor, dopo un nostro cambio di script: a ogni giro risponde prima all'eventuale finestra. */
+function attendiCambio(expression, ok, opzioni, deps, identita) {
+  const valuta = async (e) => {
+    const r = await deps.evaluate(RISPONDI_FINESTRA);
+    if (r?.quante) throw new Error(troppeFinestre(r.quante));
+    if (r?.rifiuto) throw new Error(motivoRifiuto(r.modifiche, identita));
+    return deps.evaluate(e);
+  };
+  return waitFor(expression, ok, opzioni, { ...deps, evaluate: valuta });
+}
+
+/** Il cambio di script e' concluso solo se la finestra e' sparita. */
+async function pretendiFinestraSparita(deps) {
+  const n = await waitFor(CONTA_FINESTRE, (v) => v === 0, { timeoutMs: 2000 }, deps);
+  if (n !== 0) throw new Error('TradingView chiede ancora se salvare lo script: cambio non riuscito.');
+}
+
+/** Esegue un cambio di script; se fallisce non lascia la finestra aperta per chi viene dopo. */
+async function senzaLasciareFinestre(deps, cambio) {
+  try {
+    return await cambio();
+  } catch (err) {
+    try { await deps.evaluate(ANNULLA_FINESTRA); } catch { /* vale l'errore di partenza */ }
+    throw err;
+  }
+}
+
 /** Reads the identity of the script the visible editor currently points at. */
 export async function getIdentity(deps = REALI) {
   await richiediEditor(deps);
@@ -336,6 +417,9 @@ async function attendiCaricamento(deps) {
  * viene atteso allo stesso modo, perche' "visibile" non vuol dire "ha finito di caricare".
  */
 async function apriEditor(deps, { stato = false } = {}) {
+  const occupata = await chiudiFinestraRimasta(deps);
+  if (occupata) throw new Error(occupata);
+
   const giaAperto = await deps.evaluate(EDITOR_PRONTO);
   if (!giaAperto && !(await mostraEditor(deps))) return { aperto: false };
   if (giaAperto && !stato) return { aperto: true };
@@ -885,7 +969,11 @@ export async function smartCompile() {
  * by construction cannot overwrite anything). Pass `name` to save it right away
  * and get back the freshly minted script_id.
  */
-export async function newScript({ type, name }, deps = REALI) {
+export async function newScript(richiesta, deps = REALI) {
+  return senzaLasciareFinestre(deps, () => creaScript(richiesta, deps));
+}
+
+async function creaScript({ type, name }, deps) {
   const { appenaAperto, identita: before, modifiche: dirtyBefore } = await richiediEditor(deps, { stato: true });
   if (dirtyBefore === true || (appenaAperto && dirtyBefore !== false)) {
     throw new Error(motivoRifiuto(dirtyBefore, before));
@@ -947,12 +1035,13 @@ export async function newScript({ type, name }, deps = REALI) {
   // A real new script has no identity yet. That is the anchor: not the template
   // text (which is localized — "Il mio script" on an Italian UI, so matching
   // `indicator("My script")` never worked).
-  let identityAfter = await waitFor(FIND_IDENTITY, (v) => v === null, { timeoutMs: 6000 }, deps);
+  let identityAfter = await attendiCambio(FIND_IDENTITY, (v) => v === null, { timeoutMs: 6000 }, deps, before);
   // Se l'identita' mancava gia' prima, "null" non prova nulla: poteva essere uno script ancora in
   // caricamento. Si resta a guardare qualche secondo che non ne compaia una.
   if (before === null && identityAfter === null) {
-    identityAfter = await waitFor(FIND_IDENTITY, (v) => v !== null, { timeoutMs: 3000 }, deps);
+    identityAfter = await attendiCambio(FIND_IDENTITY, (v) => v !== null, { timeoutMs: 3000 }, deps, before);
   }
+  await pretendiFinestraSparita(deps);
   if (identityAfter !== null) {
     throw new Error(
       `Create-new did not take: the editor still points at "${identityAfter.name}" (${identityAfter.script_id}). ` +
@@ -1027,7 +1116,7 @@ async function trovaScriptSalvato(name, deps, { ignoraMaiuscole = false } = {}) 
 }
 
 /** Ripiego senza servizio interno: la finestra «Apri script» dell'editor, cercando il nome salvato. */
-async function apriDallaFinestra(name, deps) {
+async function apriDallaFinestra(name, deps, before) {
   const menuOpened = await deps.evaluate(`
     (function() {
       var b = document.querySelector('[data-qa-id="pine-script-title-button"]');
@@ -1057,7 +1146,7 @@ async function apriDallaFinestra(name, deps) {
   );
   if (dialogOpened !== true) throw new Error('"Open script" entry not found in the Pine editor script menu.');
 
-  const picked = await waitFor(
+  const picked = await attendiCambio(
     `(function() {
        var rows = document.querySelectorAll('[class*="itemRow-"]');
        if (!rows.length) return { ok: false, reason: 'elenco non ancora disegnato' };
@@ -1077,7 +1166,8 @@ async function apriDallaFinestra(name, deps) {
      })()`,
     (v) => v && v.ok === true,
     { timeoutMs: 8000, intervalMs: 250 },
-    deps
+    deps,
+    before
   );
 
   if (!picked?.ok) {
@@ -1103,7 +1193,11 @@ async function apriDallaFinestra(name, deps) {
  * Oggi: nome o titolo esatto nell'elenco di pine-facade → id e ultima versione → servizio interno
  * di TradingView (o, se manca, la finestra «Apri script») → controllo dell'identita' per id.
  */
-export async function openScript({ name }, deps = REALI) {
+export async function openScript(richiesta, deps = REALI) {
+  return senzaLasciareFinestre(deps, () => apriScript(richiesta, deps));
+}
+
+async function apriScript({ name }, deps) {
   const script = await trovaScriptSalvato(name, deps);
   if (!script.version) throw new Error(`TradingView non indica la versione di "${script.name}" (${script.id}): non lo apro.`);
 
@@ -1154,17 +1248,18 @@ export async function openScript({ name }, deps = REALI) {
     ${chiamaOpen({ scriptInfo: { script: { scriptIdPart: script.id, version: String(script.version) } }, openSourceId: 'study_menu' })}
   `);
   if (r.valore?.rifiuto) rifiuta(r.valore.modifiche);
-  if (!r.trovato) await apriDallaFinestra(script.name, deps);
+  if (!r.trovato) await apriDallaFinestra(script.name, deps, before);
 
   // The identity must actually be the requested script — this is the check the
   // whole anti-overwrite protocol rests on.
-  const after = await waitFor(FIND_IDENTITY, (v) => !!v && v.script_id === script.id, { timeoutMs: 10000, intervalMs: 250 }, deps);
+  const after = await attendiCambio(FIND_IDENTITY, (v) => !!v && v.script_id === script.id, { timeoutMs: 10000, intervalMs: 250 }, deps, before);
   if (!after || after.script_id !== script.id) {
     throw new Error(
       `Apertura non riuscita: l'editor punta a ${after ? `"${after.name}" (${after.script_id})` : 'nessuno script salvato'}, ` +
       `non a "${script.name}" (${script.id}).`
     );
   }
+  await pretendiFinestraSparita(deps);
   return esito(after, r.trovato ? 'pine_service' : 'editor_ui');
 }
 

@@ -8,14 +8,14 @@
  * completa riesce lo stesso; altrove resta vero con la finestra davanti), quindi da solo non
  * ferma la misura: `window_hidden` solo se la pagina e' ancora nascosta E il pannello non si apre.
  *
- * Ordine: finestra visibile -> editor chiuso (solo se pulito) -> pannello del tester -> attesa che
+ * Ordine: finestra "salvare lo script?" rimasta aperta annullata -> finestra visibile -> editor chiuso (solo se pulito) -> pannello del tester -> attesa che
  * il suo contenuto sia montato. Ogni passo che dipende da TradingView e' opzionale: senza `evaluate`
  * resta solo il pannello (i test e i chiamanti con il pannello iniettato).
  */
 import { evaluate as realEvaluate, getClient } from '../connection.js';
 import { ensureTesterPanel as realEnsureTesterPanel } from './btPanel.js';
 import { attendiPulsantePeriodo } from './btPeriod.js';
-import { FIND_MODIFICHE } from './pine.js';
+import { FIND_MODIFICHE, chiudiFinestraRimasta } from './pine.js';
 import { trovaServizio } from './tvServizi.js';
 
 const dormi = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -57,6 +57,10 @@ export async function preparaTradingView({ client, evaluate, ensureTesterPanel, 
   let ancoraNascosta = false;
 
   if (evaluate) {
+    // Una domanda di TradingView rimasta aperta coprirebbe il tester. Se non si chiude si prosegue, con una nota.
+    const occupata = await chiudiFinestraRimasta({ evaluate, sleep }).catch(() => null);
+    if (occupata) note.push(occupata);
+
     let stato = await evaluate(LEGGI_STATO).catch(() => null);
 
     // Finestra nascosta: bringToFront solo in questo caso, mai a rubare il fuoco se e' gia' visibile.

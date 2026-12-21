@@ -171,12 +171,15 @@ const SCRIPT = [
  * `log`. L'orologio e' finto: `sleep` lo fa avanzare.
  * `tardi` = { identita, identitaA, sporcoA }: dopo l'apertura l'editor carica con ritardo (ms), come
  * dal vivo: identita' null e pulsante Salva "pulito" finche' lo script non arriva.
+ * `chiede` = {}: prima di cambiare script TradingView apre "Salvare lo script prima di cambiare?".
+ * `chiede.appare` gira quando compare; `chiede.sorda`: «Non salvare» non ha effetto; `chiede.resta`:
+ * ms in cui la finestra resta ancora visibile dopo la risposta; `chiede.quante`: quante ne compaiono.
  */
 function pagina({
   aperto = false, identita = null, classe = 'x saved-abc', servizio = true, senzaScript = true,
   pulsante = false, menu = false, finestra = true, scripts = SCRIPT, erroreElenco = false,
   apre = (rif) => rif.scriptIdPart, tardi = null, crea = true, estranei = false,
-  codice = 'riga 1\nriga 2', salva = 'ok',
+  codice = 'riga 1\nriga 2', salva = 'ok', chiede = null,
 } = {}) {
   const s = { aperto, identita, classe, righe: false, vociMenu: false, menuProdotti: false };
   const log = [];
@@ -184,6 +187,32 @@ function pagina({
   let t = 0;
   let apertoA = null;
   const testo = { v: codice };
+  const finestre = [];
+  // Finestra di avviso come nel DOM vero: `nomi` sono i `name` dei pulsanti.
+  const mostraFinestra = (azione = () => {}, nomi = ['save', 'dontSave', 'cancel']) => {
+    const via = () => {
+      f.chiusaA = t + (chiede?.resta || 0);
+    };
+    const premi = {
+      save: () => log.push('salva'),
+      dontSave: () => { log.push('nonSalvare'); if (!chiede?.sorda) { azione(); via(); } },
+      cancel: () => { log.push('annulla'); via(); },
+    };
+    const f = {
+      get offsetWidth() { return f.chiusaA != null && t >= f.chiusaA ? 0 : 400; },
+      querySelector: (sel) => {
+        const nome = /^button\[name="(\w+)"\]$/.exec(sel)?.[1];
+        return nomi.includes(nome) ? { click: premi[nome] } : null;
+      },
+    };
+    finestre.push(f);
+  };
+  const aperte = () => finestre.filter((f) => f.offsetWidth > 0).length;
+  const cambia = (azione) => {
+    if (!chiede) return azione();
+    for (let i = 0; i < (chiede.quante || 1); i++) mostraFinestra(azione);
+    chiede.appare?.({ s, testo });
+  };
 
   const identitaDi = (id) => {
     const x = scripts.find((y) => y.scriptIdPart === id);
@@ -208,7 +237,7 @@ function pagina({
       }
       log.push(`servizio:${rif.scriptIdPart}@${rif.version}`);
       const id = apre(rif);
-      if (id) { apertoA = null; s.aperto = true; s.identita = identitaDi(id); s.classe = 'x saved-abc'; }
+      if (id) cambia(() => { apertoA = null; s.aperto = true; s.identita = identitaDi(id); s.classe = 'x saved-abc'; });
     },
   };
   const layout = { closeSidePanel: (n) => { log.push(`chiuso:${n}`); s.aperto = false; } };
@@ -241,7 +270,7 @@ function pagina({
   const estraneo = nodo('Editor Pine', () => log.push('estraneo'));
   const vociCrea = ['indicator', 'strategy', 'library'].map((tipo) => nodo(tipo, () => {
     log.push(`crea:${tipo}`);
-    if (crea) { apertoA = null; s.identita = null; s.classe = 'x unsaved-abc'; testo.v = MODELLI[tipo]; }
+    if (crea) cambia(() => { apertoA = null; s.identita = null; s.classe = 'x unsaved-abc'; testo.v = MODELLI[tipo]; });
   }));
   const bottoneProdotti = nodo('Prodotti', () => { log.push('prodotti'); s.menuProdotti = !s.menuProdotti; });
 
@@ -265,13 +294,14 @@ function pagina({
       return null;
     },
     querySelectorAll(sel) {
+      if (sel === '[data-name="warning-dialog"]') return finestre;
       if (sel === '.monaco-editor.pine-editor-monaco') return s.aperto ? [contenitore()] : [];
       if (sel.includes('itemRow-')) {
         if (!s.righe) return [];
         return scripts.map((x) => ({
           querySelector: (k) => (k.includes('titleText-')
             ? { textContent: x.scriptName }
-            : { click: () => { log.push(`finestra:${x.scriptIdPart}`); s.identita = identitaDi(x.scriptIdPart); } }),
+            : { click: () => { log.push(`finestra:${x.scriptIdPart}`); cambia(() => { s.identita = identitaDi(x.scriptIdPart); s.classe = 'x saved-abc'; }); } }),
         }));
       }
       if (sel === '[role="menuitem"]') {
@@ -305,7 +335,7 @@ function pagina({
     return v === undefined ? undefined : JSON.parse(JSON.stringify(v));
   };
   return {
-    s, log, aperture, testo,
+    s, log, aperture, testo, mostraFinestra, aperte,
     deps: { evaluate, evaluateAsync: evaluate, sleep: async (ms) => { t += ms; }, now: () => t },
     tempo: () => t,
   };
@@ -715,5 +745,129 @@ describe('script nuovo mai toccato: nessun vicolo cieco', () => {
     const q = pagina({ aperto: true, classe: 'x unsaved-abc', codice: `${MODELLI.library}x` });
     assert.match((await prepara(q)).nota, /modifiche non salvate/);
     assert.deepEqual(q.log, []);
+  });
+});
+
+describe('finestra "Salvare lo script prima di cambiare?"', () => {
+  // Il caso visto dal vivo: script nuovo, un carattere scritto e tolto. Testo intatto, TradingView chiede.
+  const intatto = (chiede = {}, extra = {}) => pagina({
+    aperto: true, classe: 'x unsaved-abc', codice: MODELLI.strategy, chiede, ...extra,
+  });
+  const APRI = { name: 'VWAP New York 15m' };
+
+  test('openScript, contenuto intatto: «Non salvare» e lo script si apre', async () => {
+    const p = intatto();
+    assert.equal((await openScript(APRI, p.deps)).script_id, 'USER;vwap');
+    assert.deepEqual(p.log, ['servizio:USER;vwap@3.0', 'nonSalvare']);
+    assert.equal(p.aperte(), 0);
+  });
+
+  test('openScript senza servizio (finestra «Apri script»): stessa risposta', async () => {
+    const p = intatto({}, { servizio: false });
+    assert.equal((await openScript(APRI, p.deps)).source, 'editor_ui');
+    assert.deepEqual(p.log, ['finestra:USER;vwap', 'nonSalvare']);
+  });
+
+  test('newScript, da script nuovo o salvato: «Non salvare» e si crea', async () => {
+    for (const p of [intatto(), pagina({ aperto: true, identita: ORB, chiede: {} })]) {
+      const r = await newScript({ type: 'library' }, p.deps);
+      assert.equal(r.template, MODELLI.library);
+      assert.deepEqual(p.log, ['crea:library', 'nonSalvare']);
+      assert.equal(p.aperte(), 0);
+    }
+  });
+
+  test('finestra che si chiude con ritardo: si risponde una volta sola', async () => {
+    const p = intatto({ resta: 700 });
+    // Mentre la finestra sparisce lo script nuovo si sta caricando e lo stato e' ignoto.
+    const evaluate = (e) => { if (p.log.includes('nonSalvare')) p.s.classe = 'x altra'; return p.deps.evaluate(e); };
+    assert.equal((await openScript(APRI, { ...p.deps, evaluate })).script_id, 'USER;vwap');
+    assert.deepEqual(p.log, ['servizio:USER;vwap@3.0', 'nonSalvare']);
+    assert.equal(p.aperte(), 0);
+  });
+
+  for (const [nome, appare, errore] of [
+    ['modificato', ({ testo }) => { testo.v += 'x'; }, /script nuovo, mai salvato/],
+    ['ignoto', ({ s }) => { s.classe = 'x altra'; }, /Non so se/],
+  ]) {
+    test(`contenuto diventato ${nome}: «Annulla», rifiuto, bozza intatta`, async () => {
+      for (const [prova, servizio] of [[(d) => openScript(APRI, d), true], [(d) => openScript(APRI, d), false], [(d) => newScript({ type: 'library' }, d), true]]) {
+        const p = intatto({ appare }, { servizio });
+        await assert.rejects(prova(p.deps), errore);
+        assert.deepEqual(p.log.slice(1), ['annulla']);
+        assert.ok(p.testo.v.startsWith(MODELLI.strategy));
+        assert.equal(p.s.identita, null);
+        assert.equal(p.aperte(), 0);
+      }
+    });
+  }
+
+  test('«Non salvare» senza effetto: errore a fine attesa e nessuna finestra lasciata', async () => {
+    for (const prova of [(d) => openScript(APRI, d), (d) => newScript({ type: 'strategy' }, d)]) {
+      const p = intatto({ sorda: true });
+      await assert.rejects(prova(p.deps));
+      assert.deepEqual(p.log.slice(1), ['nonSalvare', 'annulla']);
+      assert.equal(p.aperte(), 0);
+      assert.equal(p.testo.v, MODELLI.strategy);
+    }
+  });
+
+  test('piu\' finestre insieme: nessun clic, e l\'errore lo dice', async () => {
+    const p = intatto({ quante: 2 });
+    await assert.rejects(openScript(APRI, p.deps), /2 finestre/);
+    assert.deepEqual(p.log, ['servizio:USER;vwap@3.0']);
+  });
+
+  test('finestra rimasta da prima: «Annulla», mai «Non salvare», poi i controlli normali', async () => {
+    const p = intatto(null);
+    p.mostraFinestra();
+    assert.equal((await openScript(APRI, p.deps)).script_id, 'USER;vwap');
+    assert.deepEqual(p.log, ['annulla', 'servizio:USER;vwap@3.0']);
+
+    const q = pagina({ aperto: true, identita: ORB, classe: 'x unsaved-abc' });
+    q.mostraFinestra();
+    await assert.rejects(newScript({ type: 'strategy' }, q.deps), /modifiche non salvate su "ORB"/);
+    assert.deepEqual(q.log, ['annulla']);
+
+    const g = pagina({ aperto: true, identita: ORB });
+    g.mostraFinestra();
+    assert.equal((await getIdentity(g.deps)).identity.script_id, 'USER;orb');
+    assert.deepEqual(g.log, ['annulla']);
+  });
+
+  test('altro avviso senza «Non salvare»: mai toccato', async () => {
+    const p = pagina({ aperto: true, identita: ORB });
+    p.mostraFinestra(undefined, ['save', 'cancel']);
+    p.mostraFinestra(undefined, ['dontSave']);
+    await openScript(APRI, p.deps);
+    assert.deepEqual(p.log, ['servizio:USER;vwap@3.0']);
+    assert.equal(p.aperte(), 2);
+    const q = pagina({ aperto: true, identita: ORB, apre: () => null });
+    q.mostraFinestra(undefined, ['save', 'cancel']);
+    await assert.rejects(openScript(APRI, q.deps), /Apertura non riuscita/);
+    assert.equal(q.aperte(), 1);
+  });
+
+  test('btPronto: chiude con «Annulla» la finestra rimasta, poi procede', async () => {
+    const prepara = (p) => preparaTradingView({ ...p.deps, client: {}, ensureTesterPanel: async () => { p.log.push('pannello'); return { ok: true }; } });
+    const p = intatto(null);
+    p.mostraFinestra();
+    assert.deepEqual(await prepara(p), { ok: true });
+    assert.deepEqual(p.log, ['annulla', 'chiuso:pine', 'pannello']);
+
+    const chiuso = pagina();
+    chiuso.mostraFinestra();
+    await prepara(chiuso);
+    assert.deepEqual(chiuso.log, ['annulla', 'pannello'], 'anche a editor chiuso');
+
+    const due = pagina();
+    due.mostraFinestra(); due.mostraFinestra();
+    assert.match((await prepara(due)).nota, /2 finestre/);
+    assert.deepEqual(due.log, ['pannello']);
+
+    const altro = pagina();
+    altro.mostraFinestra(undefined, ['cancel']);
+    await prepara(altro);
+    assert.deepEqual(altro.log, ['pannello']);
   });
 });
