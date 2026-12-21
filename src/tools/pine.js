@@ -58,8 +58,8 @@ export function registerPineTools(server) {
     catch (err) { return jsonResult({ success: false, error: err.message }, true); }
   });
 
-  server.tool('pine_open', 'Really open a saved Pine Script in the editor (via TradingView\'s Open dialog), matching the title EXACTLY, and verify the editor identity switched. Returns script_id — pass it to pine_set_source/pine_save as expect_script_id.', {
-    name: z.string().describe('Exact name of the saved script to open'),
+  server.tool('pine_open', 'Really open a saved Pine Script in the editor (latest saved version, by id), matching the script name or its title EXACTLY, and verify the editor identity is the requested script. Already open → success without reopening it. Refuses when the editor has unsaved changes (or cannot tell), and when several saved scripts match (lists names and ids). Returns script_id — pass it to pine_set_source/pine_save as expect_script_id.', {
+    name: z.string().describe('Exact name or title of the saved script to open'),
   }, async ({ name }) => {
     try { return jsonResult(await core.openScript({ name })); }
     catch (err) { return jsonResult({ success: false, error: err.message }, true); }

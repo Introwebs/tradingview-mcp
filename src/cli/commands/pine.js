@@ -94,7 +94,7 @@ register('pine', {
       },
     }],
     ['open', {
-      description: 'Open a saved Pine Script by its exact name',
+      description: 'Open a saved Pine Script by its exact name or title',
       handler: (opts, positionals) => {
         if (!positionals[0]) throw new Error('Script name required. Usage: tv pine open "My Script"');
         return core.openScript({ name: positionals.join(' ') });

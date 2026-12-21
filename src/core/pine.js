@@ -4,6 +4,7 @@
  * They throw on error (callers catch and format).
  */
 import { evaluate, evaluateAsync, getClient } from '../connection.js';
+import { trovaServizio } from './tvServizi.js';
 
 // ── Monaco finder (injected into TV page) ──
 //
@@ -118,22 +119,24 @@ export const FIND_DIRTY = `
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+/** Dipendenze vere; i test ne passano di finte per non toccare mai TradingView. */
+const REALI = { evaluate, evaluateAsync, sleep, now: () => Date.now() };
+
 /** Polls an injected expression until `ok` accepts the value, or the deadline passes. */
-async function waitFor(expression, ok, { timeoutMs = 8000, intervalMs = 200 } = {}) {
-  const deadline = Date.now() + timeoutMs;
+async function waitFor(expression, ok, { timeoutMs = 8000, intervalMs = 200 } = {}, deps = REALI) {
+  const deadline = deps.now() + timeoutMs;
   let last = null;
   for (;;) {
-    last = await evaluate(expression);
+    last = await deps.evaluate(expression);
     if (ok(last)) return last;
-    if (Date.now() >= deadline) return last;
-    await sleep(intervalMs);
+    if (deps.now() >= deadline) return last;
+    await deps.sleep(intervalMs);
   }
 }
 
 /** Reads the identity of the script the visible editor currently points at. */
 export async function getIdentity() {
-  const editorReady = await ensurePineEditorOpen();
-  if (!editorReady) throw new Error('Could not open Pine Editor.');
+  await richiediEditor();
 
   const identity = await evaluate(FIND_IDENTITY);
   const dirty = await evaluate(FIND_DIRTY);
@@ -147,42 +150,87 @@ export async function getIdentity() {
   };
 }
 
-/**
- * Opens the Pine Editor panel and waits for Monaco to become available.
- * Returns true if editor is accessible, false on timeout.
- */
-export async function ensurePineEditorOpen() {
-  const already = await evaluate(`
-    (function() {
-      var m = ${FIND_MONACO};
-      return m !== null;
-    })()
-  `);
-  if (already) return true;
+// ── Apertura dell'editor ──
 
-  await evaluate(`
-    (function() {
-      var bwb = window.TradingView && window.TradingView.bottomWidgetBar;
-      if (!bwb) return;
+// Le parentesi servono: FIND_MONACO inizia con un a capo, e `return` da solo su una riga restituisce
+// undefined. Per questo la vecchia attesa non vedeva mai l'editor aperto.
+const EDITOR_PRONTO = `(function() { return (${FIND_MONACO} !== null); })()`;
+
+const EDITOR_NON_APERTO = 'Non riesco ad aprire l\'editor Pine. In TradingView apri il menu Prodotti, metti la stella a «Editor Pine» e riprova.';
+
+// Il servizio interno di TradingView apre l'editor anche se nella barra non c'e' il pulsante.
+// `open` puo' restituire una promise: un suo rifiuto si vede dall'editor che non si apre.
+const chiamaOpen = (argomento) => `
+  var p = svc.open(${JSON.stringify(argomento)});
+  if (p && typeof p.catch === 'function') p.catch(function() {});
+  return true;
+`;
+
+// Il pulsante c'e' solo se «Editor Pine» ha la stella nel menu Prodotti. E' un interruttore: se nel
+// frattempo l'editor si e' aperto non va premuto, lo richiuderebbe. true = non serve altro.
+const PREMI_PULSANTE = `
+  (function() {
+    if (${FIND_MONACO} !== null) return true;
+    var bwb = window.TradingView && window.TradingView.bottomWidgetBar;
+    if (bwb) {
       if (typeof bwb.activateScriptEditorTab === 'function') bwb.activateScriptEditorTab();
       else if (typeof bwb.showWidget === 'function') bwb.showWidget('pine-editor');
-    })()
-  `);
+    }
+    var btn = document.querySelector('[data-name="pine-dialog-button"]')
+      || document.querySelector('[aria-label="Pine"]');
+    if (!btn) return false;
+    btn.click();
+    return true;
+  })()
+`;
 
-  await evaluate(`
-    (function() {
-      var btn = document.querySelector('[aria-label="Pine"]')
-        || document.querySelector('[data-name="pine-dialog-button"]');
-      if (btn) btn.click();
-    })()
-  `);
+// Ultima risorsa, l'unica che passa dai testi (italiano e inglese): per il menu Prodotti non
+// conosciamo un appiglio indipendente dalla lingua.
+const premiVoce = (selettore, testi) => `
+  (function() {
+    if (${FIND_MONACO} !== null) return true;
+    var testi = ${JSON.stringify(testi)};
+    var nodi = document.querySelectorAll(${JSON.stringify(selettore)});
+    for (var i = 0; i < nodi.length; i++) {
+      var n = nodi[i];
+      if (n.offsetParent === null) continue;
+      var t = String(n.textContent || '').trim(), a = n.getAttribute('aria-label') || '';
+      if (testi.indexOf(t) !== -1 || testi.indexOf(a) !== -1) { n.click(); return true; }
+    }
+    return false;
+  })()
+`;
+const PREMI_PRODOTTI = premiVoce('button, [role="button"]', ['Prodotti', 'Products']);
+const PREMI_EDITOR_PINE = premiVoce(
+  '[role="menuitem"], [data-role="menuitem"], [role="row"], a, button, [role="button"]',
+  ['Editor Pine', 'Pine Editor']
+);
 
-  for (let i = 0; i < 50; i++) {
-    await new Promise(r => setTimeout(r, 200));
-    const ready = await evaluate(`(function() { return ${FIND_MONACO} !== null; })()`);
-    if (ready) return true;
+/**
+ * Apre l'editor Pine e attende che Monaco ci sia: servizio interno, poi pulsante della barra, poi
+ * voce del menu Prodotti. In tutto al massimo 10 s circa.
+ * Restituisce true se l'editor e' utilizzabile, false altrimenti.
+ */
+export async function ensurePineEditorOpen(deps = REALI) {
+  if (await deps.evaluate(EDITOR_PRONTO)) return true;
+
+  const scadenza = deps.now() + 10000;
+  const attendi = (timeoutMs) => waitFor(EDITOR_PRONTO, (v) => v === true, { timeoutMs }, deps);
+
+  // Senza uno script indicato `open` non e' stato provato dal vivo: se non apre si ripiega.
+  const servizio = await trovaServizio(deps.evaluate, 'pine.editor-api', chiamaOpen({ openSourceId: 'study_menu' }));
+  if (servizio.trovato && await attendi(4000)) return true;
+
+  if (!(await deps.evaluate(PREMI_PULSANTE)) && await deps.evaluate(PREMI_PRODOTTI)) {
+    const voce = await waitFor(PREMI_EDITOR_PINE, (v) => v === true, { timeoutMs: 2000 }, deps);
+    if (!voce) await deps.evaluate(PREMI_PRODOTTI); // richiude il menu: Esc non chiude nulla
   }
-  return false;
+  return await attendi(Math.max(0, scadenza - deps.now())) === true;
+}
+
+/** Come ensurePineEditorOpen, ma se l'editor non si apre lancia e dice all'utente cosa fare. */
+async function richiediEditor(deps = REALI) {
+  if (!(await ensurePineEditorOpen(deps))) throw new Error(EDITOR_NON_APERTO);
 }
 
 // ── Pure / offline functions ──
@@ -357,8 +405,7 @@ export async function check({ source }) {
 // ── Functions requiring TradingView connection ──
 
 export async function getSource() {
-  const editorReady = await ensurePineEditorOpen();
-  if (!editorReady) throw new Error('Could not open Pine Editor or Monaco not found in React fiber tree.');
+  await richiediEditor();
 
   const source = await evaluate(`
     (function() {
@@ -387,8 +434,7 @@ export async function getSource() {
 }
 
 export async function setSource({ source, expect_script_id, expect_name }) {
-  const editorReady = await ensurePineEditorOpen();
-  if (!editorReady) throw new Error('Could not open Pine Editor.');
+  await richiediEditor();
 
   const identity = await evaluate(FIND_IDENTITY);
 
@@ -439,8 +485,7 @@ export async function setSource({ source, expect_script_id, expect_name }) {
 }
 
 export async function compile() {
-  const editorReady = await ensurePineEditorOpen();
-  if (!editorReady) throw new Error('Could not open Pine Editor.');
+  await richiediEditor();
 
   // data-qa-id is stable across UI languages. The old code matched English
   // button labels, so on a localized UI (it/de/fr/…) nothing matched at all.
@@ -465,8 +510,7 @@ export async function compile() {
 }
 
 export async function getErrors() {
-  const editorReady = await ensurePineEditorOpen();
-  if (!editorReady) throw new Error('Could not open Pine Editor.');
+  await richiediEditor();
 
   const errors = await evaluate(`
     (function() {
@@ -490,8 +534,7 @@ export async function getErrors() {
 }
 
 export async function save({ name, expect_script_id } = {}) {
-  const editorReady = await ensurePineEditorOpen();
-  if (!editorReady) throw new Error('Could not open Pine Editor.');
+  await richiediEditor();
 
   const before = await evaluate(FIND_IDENTITY);
 
@@ -589,8 +632,7 @@ export async function save({ name, expect_script_id } = {}) {
 }
 
 export async function getConsole() {
-  const editorReady = await ensurePineEditorOpen();
-  if (!editorReady) throw new Error('Could not open Pine Editor.');
+  await richiediEditor();
 
   const entries = await evaluate(`
     (function() {
@@ -639,8 +681,7 @@ export async function getConsole() {
 }
 
 export async function smartCompile() {
-  const editorReady = await ensurePineEditorOpen();
-  if (!editorReady) throw new Error('Could not open Pine Editor.');
+  await richiediEditor();
 
   const studiesBefore = await evaluate(`
     (function() {
@@ -715,8 +756,7 @@ export async function smartCompile() {
  * and get back the freshly minted script_id.
  */
 export async function newScript({ type, name }) {
-  const editorReady = await ensurePineEditorOpen();
-  if (!editorReady) throw new Error('Could not open Pine Editor.');
+  await richiediEditor();
 
   const before = await evaluate(FIND_IDENTITY);
   const dirtyBefore = await evaluate(FIND_DIRTY);
@@ -817,30 +857,31 @@ export async function newScript({ type, name }) {
   };
 }
 
-/**
- * Opens a saved script through TradingView's own "Open script" dialog.
- *
- * The old implementation fetched the source over pine-facade and pasted it into
- * the buffer. That reads like an open but is not one: the editor's identity
- * stayed on the previously-open script, so open → edit → save wrote the new
- * code over the OLD script. It also matched names by substring, so a prefix
- * could silently select the wrong one. This drives the real dialog, matches the
- * title exactly, and verifies the identity actually switched.
- */
-export async function openScript({ name }) {
-  const editorReady = await ensurePineEditorOpen();
-  if (!editorReady) throw new Error('Could not open Pine Editor.');
+/** `"nome" (id)`, col titolo quando e' diverso dal nome. */
+const descrivi = (x) => `"${x.name}"${x.title && x.title !== x.name ? ` [titolo "${x.title}"]` : ''} (${x.id})`;
 
-  const before = await evaluate(FIND_IDENTITY);
-  const dirtyBefore = await evaluate(FIND_DIRTY);
-  if (dirtyBefore === true) {
-    throw new Error(
-      `The editor has unsaved changes${before ? ` on "${before.name}"` : ''}. ` +
-      'Save or discard them before opening another script.'
-    );
+/** Lo script salvato con esattamente quel nome o titolo. Nessuno o piu' d'uno: errore, mai una scelta. */
+async function trovaScriptSalvato(name, deps) {
+  const { scripts, error } = await listScripts(deps);
+  if (error) throw new Error(`Non riesco a leggere l'elenco degli script salvati: ${error}`);
+
+  // Uguaglianza esatta, maiuscole comprese: una corrispondenza parziale apriva lo script sbagliato.
+  const uguale = (v) => typeof v === 'string' && (v === name || v.trim() === name);
+  const trovati = scripts.filter((x) => x.id && (uguale(x.name) || uguale(x.title)));
+
+  if (trovati.length > 1) {
+    throw new Error(`Più script salvati corrispondono a "${name}": ${trovati.map(descrivi).join(', ')}. Usa un nome che ne indichi uno solo.`);
   }
+  if (!trovati.length) {
+    throw new Error(`Nessuno script salvato si chiama esattamente "${name}". Script salvati (${scripts.length}): ${scripts.map(descrivi).join(', ')}`);
+  }
+  if (!trovati[0].version) throw new Error(`TradingView non indica la versione di ${descrivi(trovati[0])}: non lo apro.`);
+  return trovati[0];
+}
 
-  const menuOpened = await evaluate(`
+/** Ripiego senza servizio interno: la finestra «Apri script» dell'editor, cercando il nome salvato. */
+async function apriDallaFinestra(name, deps) {
+  const menuOpened = await deps.evaluate(`
     (function() {
       var b = document.querySelector('[data-qa-id="pine-script-title-button"]');
       if (!b) return false;
@@ -864,67 +905,125 @@ export async function openScript({ name }) {
        return true;
      })()`,
     (v) => v === true,
-    { timeoutMs: 4000, intervalMs: 150 }
+    { timeoutMs: 4000, intervalMs: 150 },
+    deps
   );
   if (dialogOpened !== true) throw new Error('"Open script" entry not found in the Pine editor script menu.');
 
-  const escapedExact = JSON.stringify(name);
   const picked = await waitFor(
     `(function() {
        var rows = document.querySelectorAll('[class*="itemRow-"]');
-       if (!rows.length) return { ok: false, reason: 'script list not rendered yet' };
-       var wanted = ${escapedExact};
-       var names = [], exact = [];
+       if (!rows.length) return { ok: false, reason: 'elenco non ancora disegnato' };
+       var wanted = ${JSON.stringify(name.trim())};
+       var exact = [];
        for (var i = 0; i < rows.length; i++) {
          var t = rows[i].querySelector('[class*="titleText-"]');
-         var n = t ? t.textContent.trim() : '';
-         names.push(n);
-         if (n === wanted) exact.push(rows[i]);
+         if (t && t.textContent.trim() === wanted) exact.push(rows[i]);
        }
        if (exact.length === 1) {
          var hit = exact[0].querySelector('[class*="itemInfo-"]') || exact[0];
          hit.click();
          return { ok: true };
        }
-       if (exact.length > 1) return { ok: false, reason: exact.length + ' scripts share the name "' + wanted + '"', names: names };
-       return { ok: false, reason: 'no script titled exactly "' + wanted + '"', names: names };
+       if (exact.length > 1) return { ok: false, reason: exact.length + ' righe con lo stesso nome' };
+       return { ok: false, reason: 'non compare fra le righe visibili della finestra «Apri script»' };
      })()`,
     (v) => v && v.ok === true,
-    { timeoutMs: 8000, intervalMs: 250 }
+    { timeoutMs: 8000, intervalMs: 250 },
+    deps
   );
 
   if (!picked?.ok) {
-    await evaluate(`
+    await deps.evaluate(`
       (function() {
         var c = document.querySelector('[data-qa-id="close"]');
         if (c) c.click();
       })()
     `);
-    const available = Array.isArray(picked?.names) ? ` Available: ${picked.names.slice(0, 40).join(', ')}` : '';
-    throw new Error(`Could not open "${name}": ${picked?.reason || 'unknown'}.${available}`);
+    throw new Error(`Non riesco ad aprire "${name}": ${picked?.reason || 'motivo sconosciuto'}.`);
+  }
+}
+
+/**
+ * Apre davvero uno script salvato nell'editor, per id, e verifica che l'editor punti a quello.
+ *
+ * The old implementation fetched the source over pine-facade and pasted it into
+ * the buffer. That reads like an open but is not one: the editor's identity
+ * stayed on the previously-open script, so open → edit → save wrote the new
+ * code over the OLD script. It also matched names by substring, so a prefix
+ * could silently select the wrong one.
+ *
+ * Oggi: nome o titolo esatto nell'elenco di pine-facade → id e ultima versione → servizio interno
+ * di TradingView (o, se manca, la finestra «Apri script») → controllo dell'identita' per id.
+ */
+export async function openScript({ name }, deps = REALI) {
+  const script = await trovaScriptSalvato(name, deps);
+
+  // Prima si apre l'editor com'era: solo cosi' si vede se contiene modifiche non salvate. Se non si
+  // apre da solo non c'e' nulla da leggere, e resta l'apertura diretta dello script.
+  const eraAperto = await deps.evaluate(EDITOR_PRONTO);
+  const visibile = eraAperto || await ensurePineEditorOpen(deps);
+
+  // Appena aperto, l'editor carica lo script precedente con un attimo di ritardo.
+  const before = eraAperto || !visibile
+    ? await deps.evaluate(FIND_IDENTITY)
+    : await waitFor(FIND_IDENTITY, (v) => !!v, { timeoutMs: 2000 }, deps);
+  const dirty = visibile
+    ? await waitFor(FIND_DIRTY, (v) => typeof v === 'boolean', { timeoutMs: 2000 }, deps)
+    : await deps.evaluate(FIND_DIRTY);
+
+  const rifiutaModifiche = () => {
+    throw new Error(`L'editor ha modifiche non salvate${before ? ` su "${before.name}"` : ''}. Salvale o scartale prima di aprire uno script.`);
+  };
+  if (dirty === true) rifiutaModifiche();
+
+  const esito = async (after, source, extra = {}) => {
+    const testo = await waitFor(
+      `(function() { var m = ${FIND_MONACO}; return m ? m.editor.getValue() : null; })()`,
+      (v) => typeof v === 'string' && v !== '', { timeoutMs: 2000 }, deps
+    );
+    return {
+      success: true,
+      opened: true,
+      name: after.name,
+      script_id: after.script_id,
+      version: after.version,
+      lines: typeof testo === 'string' ? testo.split('\n').length : null,
+      previous: before ? { name: before.name, script_id: before.script_id } : null,
+      source,
+      ...extra,
+    };
+  };
+
+  // Gia' aperto: non si tocca nulla, quindi non serve nemmeno sapere se e' modificato.
+  if (visibile && before && before.script_id === script.id) return esito(before, 'already_open', { already_open: true });
+
+  // Stato ignoto con l'editor davanti: cosa fa open() con modifiche in sospeso non e' noto, non si rischia.
+  if (visibile && dirty !== false) {
+    throw new Error(`Non so se l'editor ha modifiche non salvate${before ? ` su "${before.name}"` : ''}: non apro "${script.name}". Controlla l'editor in TradingView e riprova.`);
+  }
+
+  // Le modifiche si ricontrollano nella stessa valutazione che apre: fra le due non passa nulla.
+  const r = await trovaServizio(deps.evaluate, 'pine.editor-api', `
+    if (${FIND_DIRTY} === true) return 'modificato';
+    ${chiamaOpen({ scriptInfo: { script: { scriptIdPart: script.id, version: String(script.version) } }, openSourceId: 'study_menu' })}
+  `);
+  if (r.valore === 'modificato') rifiutaModifiche();
+  if (!r.trovato) {
+    if (!visibile) throw new Error(EDITOR_NON_APERTO);
+    await apriDallaFinestra(script.name, deps);
   }
 
   // The identity must actually be the requested script — this is the check the
   // whole anti-overwrite protocol rests on.
-  const after = await waitFor(FIND_IDENTITY, (v) => v && v.name === name, { timeoutMs: 10000, intervalMs: 250 });
-  if (!after || after.name !== name) {
+  const after = await waitFor(FIND_IDENTITY, (v) => !!v && v.script_id === script.id, { timeoutMs: 10000, intervalMs: 250 }, deps);
+  if (!after || after.script_id !== script.id) {
     throw new Error(
-      `Open did not take: the editor points at ${after ? `"${after.name}"` : 'a new unsaved script'}, expected "${name}".`
+      `Apertura non riuscita: l'editor punta a ${after ? `"${after.name}" (${after.script_id})` : 'nessuno script salvato'}, ` +
+      `non a "${script.name}" (${script.id}).`
     );
   }
-
-  const source = await evaluate(`(function() { var m = ${FIND_MONACO}; return m ? m.editor.getValue() : null; })()`);
-
-  return {
-    success: true,
-    opened: true,
-    name: after.name,
-    script_id: after.script_id,
-    version: after.version,
-    lines: typeof source === 'string' ? source.split('\n').length : null,
-    previous: before ? { name: before.name, script_id: before.script_id } : null,
-    source: 'editor_ui',
-  };
+  return esito(after, r.trovato ? 'pine_service' : 'editor_ui');
 }
 
 /** Legacy pine-facade read: fetches a saved script's source WITHOUT touching the editor buffer. */
@@ -978,8 +1077,8 @@ export async function readScriptSource({ name }) {
   };
 }
 
-export async function listScripts() {
-  const scripts = await evaluateAsync(`
+export async function listScripts(deps = REALI) {
+  const scripts = await deps.evaluateAsync(`
     fetch('https://pine-facade.tradingview.com/pine-facade/list/?filter=saved', { credentials: 'include' })
       .then(function(r) { return r.json(); })
       .then(function(data) {
