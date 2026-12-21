@@ -18,7 +18,7 @@ const V17 = '//@version=6\nstrategy("S")\nx = input.bool(true, "Breakeven")\nplo
 function pagina({
   salvate = { '1.0': 'vecchio', '2.0': V16, '3.0': V17 }, inserisci = 'giusta', facade = 'ok', caricamenti = 2, listaOk = true,
   suGrafico = [{ id: 'old', script_id: ID, ver: '3.0' }], togliVecchio = true, dopoAttese = 0, stato = null,
-  mutoPer = Infinity, altroCodice = null, durante = null, attesaBreve = false, aMano = null, statoVecchio = null, valoriVecchio = null, proprietaNuovo = 'pyramiding', dopoTolto = null, defval = null, nomeScript = 'S',
+  mutoPer = Infinity, altroCodice = null, durante = null, attesaBreve = false, aMano = null, statoVecchio = null, valoriVecchio = null, proprietaNuovo = 'pyramiding', dopoTolto = null, defval = null, nomeScript = 'S', soloLogicaVecchio = false,
 } = {}) {
   const visto = { get: [], inserite: [], tolti: [] };
   const crea = ({ id, script_id, ver, nome = 'S', strategia = true }) => {
@@ -30,7 +30,7 @@ function pagina({
       metaInfo: () => ({ scriptIdPart: script_id, description: nome, pine: ver ? { version: ver } : undefined, inputs: defval === null ? undefined : [{ id: 'in_0', type: 'float', defval }, { id: 'in_1', type: 'integer', defval: 9 }] }),
       isLoading: () => { if (resta > 0) { resta -= 1; return true; } return false; },
       status: () => (id === 'old' && statoVecchio ? { type: 3, errorDescription: { error: statoVecchio } } : stato && id !== 'old' ? { type: 3, errorDescription: { error: stato } } : { type: 0 }),
-      getInputsInfo: () => [{ id: 'in_0', name: 'RR', type: 'float', group: 'G' }, { id: 'in_1', name: id === 'old' ? 'pyramiding' : proprietaNuovo, type: 'integer' }],
+      getInputsInfo: () => (id === 'old' && soloLogicaVecchio ? [{ id: 'in_0', name: 'RR', type: 'float', group: 'G' }] : [{ id: 'in_0', name: 'RR', type: 'float', group: 'G' }, { id: 'in_1', name: id === 'old' ? 'pyramiding' : proprietaNuovo, type: 'integer' }]),
       getInputValues: () => (id === 'old' && valoriVecchio) || [{ id: 'in_0', value: rr }, { id: 'in_1', value: piramide }],
       imposta: (v) => { piramide = v; }, impostaRR: (v) => { rr = v; },
       ...(strategia && { reportData: () => null }),
@@ -319,6 +319,14 @@ test('una Proprieta non letta o che la versione nuova non ha → non si carica, 
 
 test('valori delle Proprieta\' che non si leggono, con lo studio sano o sparito → ci si ferma, niente Proprieta\' del codice', async () => {
   const p = pagina({ valoriVecchio: [] });
+  const r = await caricaVersione(CON_PROPRIETA, deps(p));
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /non riesco a leggere le Proprietà/);
+  assert.deepEqual([p.visto.inserite.length, p.studi()], [0, [['old', '3.0']]]);
+});
+
+test('elenco delle Proprieta\' vuoto (valori si, Proprieta no) → illeggibili: ci si ferma, niente Proprieta\' del codice', async () => {
+  const p = pagina({ soloLogicaVecchio: true });
   const r = await caricaVersione(CON_PROPRIETA, deps(p));
   assert.equal(r.ok, false);
   assert.match(r.motivo, /non riesco a leggere le Proprietà/);

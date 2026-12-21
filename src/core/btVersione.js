@@ -182,7 +182,7 @@ async function leggiProprieta(entityId, evaluate) {
   const valori = await readInputValues(entityId, { evaluate });
   const { properties } = classifyInputs(await readInputsInfo(entityId, { evaluate }));
   return {
-    vuota: !Object.keys(valori).length,
+    vuota: !Object.keys(valori).length || !properties.length,
     proprieta: Object.fromEntries(properties.map((p) => [p.id, { name: p.name, type: p.type, value: valori[p.id] ?? null }])),
   };
 }
