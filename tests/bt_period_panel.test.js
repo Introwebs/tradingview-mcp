@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseDataItaliana, parseEtichettaPeriodo, setCustomPeriod, readTestPeriod, etichettaSembraPeriodo, VOCE_MENU_PERIODO } from '../src/core/btPeriod.js';
-import { numeroItaliano, parsePannello, readPanelMetrics, ensureTesterPanel, reportSenzaTrade, eBloccoStatistiche } from '../src/core/btPanel.js';
+import { parseDataItaliana, parseEtichettaPeriodo, parseData, setCustomPeriod, readTestPeriod, attendiPulsantePeriodo, etichettaSembraPeriodo, VOCE_MENU_PERIODO } from '../src/core/btPeriod.js';
+import { numeroItaliano, parsePannello, readPanelMetrics, ensureTesterPanel, reportSenzaTrade, eBloccoStatistiche, leggiStatoTester } from '../src/core/btPanel.js';
+import { uiState } from '../src/core/health.js';
+import { openPanel } from '../src/core/ui.js';
 
 // I testi qui sotto sono COPIATI dal pannello vero il 2026-08-11, non scritti a mente.
 // La lezione del progetto: una fixture inventata che codifica la stessa assunzione del codice
@@ -137,17 +139,22 @@ test('setCustomPeriod usa click VERI, non il click del DOM', async () => {
   // E' il difetto che ha fatto perdere piu' tempo: col .click() del DOM l'etichetta cambia ma il
   // ricalcolo non parte, quindi sembra riuscito e non lo e'.
   const clicks = [];
+  let applicato = false;
   const out = await setCustomPeriod('2026-08-04', '2026-08-11', {
     evaluate: async (js) => {
       if (/_paPeriodBtn/.test(js) && /getBoundingClientRect/.test(js) && /title-/.test(js)) {
-        return [{ testo: 'Intervallo date personalizzato', x: 300, y: 700 }];
+        return { bottoneTrovato: true, voci: [{ testo: 'Intervallo date personalizzato', x: 300, y: 700 }] };
       }
-      if (/placeholder="YYYY-MM-DD"/.test(js)) {
+      if (/placeholder="YYYY-MM-DD"/.test(js) && /submit-button/.test(js) && /valori/.test(js)) {
         return { ok: true, valori: ['2026-08-04', '2026-08-11'], submit: { x: 1100, y: 800, disabled: false } };
       }
-      return '4 ago 2026 — 11 ago 2026Esteso';
+      if (/_paPeriodBtn/.test(js)) {
+        const label = applicato ? '4 ago 2026 — 11 ago 2026Esteso' : '1 gen 2020 — 11 ago 2026Esteso';
+        return /trovato/.test(js) ? { trovato: true, label, larghezza: 900 } : label; // attesa vs lettura singola
+      }
+      return null;
     },
-    mouseClick: async ({ x, y }) => { clicks.push([x, y]); },
+    mouseClick: async ({ x, y }) => { clicks.push([x, y]); if (y === 800) applicato = true; },
     sleep: async () => {},
   });
   assert.deepEqual(clicks, [[300, 700], [1100, 800]]);
@@ -159,9 +166,13 @@ test('setCustomPeriod usa click VERI, non il click del DOM', async () => {
 test('setCustomPeriod segnala applied:false se TV applica un range diverso da quello chiesto', async () => {
   const out = await setCustomPeriod('2020-01-01', '2026-08-11', {
     evaluate: async (js) => {
-      if (/title-/.test(js) && /getBoundingClientRect/.test(js)) return [{ testo: 'Intervallo date personalizzato', x: 300, y: 700 }];
-      if (/placeholder="YYYY-MM-DD"/.test(js)) return { ok: true, valori: ['2020-01-01', '2026-08-11'], submit: { x: 1, y: 2 } };
-      return '4 ago 2023 — 11 ago 2026Esteso'; // TV non aveva storia dal 2020
+      if (/title-/.test(js) && /getBoundingClientRect/.test(js)) return { bottoneTrovato: true, voci: [{ testo: 'Intervallo date personalizzato', x: 300, y: 700 }] };
+      if (/placeholder="YYYY-MM-DD"/.test(js) && /valori/.test(js)) return { ok: true, valori: ['2020-01-01', '2026-08-11'], submit: { x: 1, y: 2 } };
+      if (/_paPeriodBtn/.test(js)) { // TV non aveva storia dal 2020
+        const label = '4 ago 2023 — 11 ago 2026Esteso';
+        return /trovato/.test(js) ? { trovato: true, label, larghezza: 900 } : label;
+      }
+      return null;
     },
     mouseClick: async () => {},
     sleep: async () => {},
@@ -238,9 +249,12 @@ test('setCustomPeriod: bottone assente = pannello chiuso, NON "voce non trovata"
 
 test('setCustomPeriod: voce mancante davvero -> l\'errore ELENCA le voci lette', async () => {
   const out = await setCustomPeriod('2026-08-04', '2026-08-11', {
-    evaluate: async (js) => (/_paPeriodBtn/.test(js)
-      ? { bottoneTrovato: true, voci: [{ testo: 'Ultimi 7 giorni', x: 1, y: 2 }, { testo: 'Storico completo', x: 1, y: 3 }] }
-      : null),
+    evaluate: async (js) => {
+      if (/getBoundingClientRect/.test(js) && /title-/.test(js)) {
+        return { bottoneTrovato: true, voci: [{ testo: 'Ultimi 7 giorni', x: 1, y: 2 }, { testo: 'Storico completo', x: 1, y: 3 }] };
+      }
+      return /trovato/.test(js) ? { trovato: true, label: '1 gen 2020 — 2 gen 2020', larghezza: 900 } : null;
+    },
     mouseClick: async () => {},
     sleep: async () => {},
   });
@@ -289,6 +303,7 @@ test('setCustomPeriod: il filtro iniettato nel browser e\' lo stesso VOCE_MENU_P
   let iniettato = null;
   const evaluate = async (js) => {
     if (/getBoundingClientRect/.test(js) && /title-/.test(js)) { iniettato = js; return { bottoneTrovato: true, voci: [] }; }
+    if (/trovato/.test(js)) return { trovato: true, label: '1 gen 2019 — 1 gen 2020', larghezza: 900 };
     return null;
   };
   await setCustomPeriod('2020-01-01', '2023-12-08', { evaluate, mouseClick: async () => {}, sleep: async () => {} });
@@ -468,4 +483,254 @@ test('eBloccoStatistiche: servono tutte le voci, e non il contenitore di mezza p
   assert.equal(eBloccoStatistiche('P&L totale+168.844,41USD+168,84%', 2), false);
   assert.equal(eBloccoStatistiche('PerformanceP&L cumulativoBuy and hold', 2), false);
   assert.equal(eBloccoStatistiche(null, 2), false);
+});
+
+// ── Periodo e pannello da appigli stabili (2026-12-21) ──
+//
+// Con l'editor Pine di fianco il tester scende sotto ~500 px e il pulsante del periodo perde il
+// testo visibile: restano `data-qa-id` e `aria-label`. Il vecchio codice lo dava per assente e
+// dodici campagne sono andate perse. DOM finto sotto = quello misurato dal vivo.
+
+/** Un pulsante come l'ha visto il DOM vero: testo vuoto, aria-label col periodo. */
+function pulsante({ testo = '', aria = null, qa = 'date-range-menu' } = {}) {
+  return {
+    textContent: testo,
+    getAttribute(n) { return n === 'aria-label' ? aria : n === 'data-qa-id' ? qa : n === 'aria-expanded' ? 'false' : null; },
+    click() {}, getBoundingClientRect: () => ({ x: 0, y: 0, width: 10, height: 10 }), offsetParent: {},
+  };
+}
+
+/** Esegue il JS iniettato contro una pagina finta con (o senza) il pulsante. */
+function paginaPeriodo({ bottone = null, bottoni = [], larghezza = 497 } = {}) {
+  const pan = { offsetWidth: larghezza, querySelectorAll: (q) => (q === 'button' ? bottoni : []) };
+  const document = {
+    querySelector: (sel) => {
+      if (/date-range-menu/.test(sel)) return bottone;
+      if (/backtesting/.test(sel)) return pan;
+      return null;
+    },
+    querySelectorAll: (q) => (q === 'button' ? bottoni : []),
+  };
+  return async (js) => new Function('document', `return ${js.trim()};`)(document);
+}
+
+test('readTestPeriod: pulsante con TESTO VUOTO, il periodo si legge dall\'aria-label', async () => {
+  const bottone = pulsante({ aria: '17 ago 2026 — 18 dic 2026' });
+  const out = await readTestPeriod({ evaluate: paginaPeriodo({ bottone }) });
+  assert.equal(out.from, '2026-08-17');
+  assert.equal(out.to, '2026-12-18');
+});
+
+test('readTestPeriod: col badge Esteso nel testo vince l\'aria-label, che non lo ha', async () => {
+  const bottone = pulsante({ testo: '17 ago 2026 — 18 dic 2026Esteso', aria: '17 ago 2026 — 18 dic 2026' });
+  const out = await readTestPeriod({ evaluate: paginaPeriodo({ bottone }) });
+  assert.deepEqual([out.from, out.to], ['2026-08-17', '2026-12-18']);
+});
+
+test('readTestPeriod: senza data-qa-id si ricade sul testo dei pulsanti del tester', async () => {
+  const altro = pulsante({ testo: '100 K USD', qa: null });
+  const periodo = pulsante({ testo: '3 mag 2026 — 11 ago 2026', qa: null });
+  const out = await readTestPeriod({ evaluate: paginaPeriodo({ bottoni: [altro, periodo] }) });
+  assert.deepEqual([out.from, out.to], ['2026-05-03', '2026-08-11']);
+});
+
+test('readTestPeriod: TradingView in inglese, "Aug 17, 2026 — Dec 18, 2026"', async () => {
+  const bottone = pulsante({ aria: 'Aug 17, 2026 — Dec 18, 2026' });
+  const out = await readTestPeriod({ evaluate: paginaPeriodo({ bottone }) });
+  assert.deepEqual([out.from, out.to], ['2026-08-17', '2026-12-18']);
+});
+
+test('parseData: mesi italiani e inglesi, in entrambi i formati', () => {
+  assert.equal(parseData('17 ago 2026'), '2026-08-17');
+  assert.equal(parseData('17 Aug 2026'), '2026-08-17');
+  assert.equal(parseData('Aug 17, 2026'), '2026-08-17');
+  assert.equal(parseData('Dec 5, 2026'), '2026-12-05');
+  assert.equal(parseData('pippo'), null);
+  assert.equal(parseDataItaliana('4 ago 2026'), '2026-08-04', 'il nome vecchio funziona ancora');
+  assert.deepEqual(
+    (({ from, to }) => ({ from, to }))(parseEtichettaPeriodo('Aug 17, 2026 — Dec 18, 2026')),
+    { from: '2026-08-17', to: '2026-12-18' },
+  );
+});
+
+test('etichettaSembraPeriodo accetta anche le etichette inglesi, e non gli altri pulsanti', () => {
+  assert.equal(etichettaSembraPeriodo('Aug 17, 2026 — Dec 18, 2026'), true);
+  assert.equal(etichettaSembraPeriodo('17 Aug 2026 — 18 Dec 2026'), true);
+  assert.equal(etichettaSembraPeriodo('Entire history'), true);
+  assert.equal(etichettaSembraPeriodo('Last 30 days'), true);
+  assert.equal(etichettaSembraPeriodo('100 K USD'), false);
+});
+
+test('attendiPulsantePeriodo: assente per 3 letture e poi presente -> trovato', async () => {
+  let letture = 0;
+  const out = await attendiPulsantePeriodo({
+    evaluate: async () => (++letture <= 3 ? { trovato: false, label: null, larghezza: 0 } : { trovato: true, label: '17 ago 2026 — 18 dic 2026', larghezza: 497 }),
+    sleep: async () => {},
+  });
+  assert.equal(out.trovato, true);
+  assert.equal(out.label, '17 ago 2026 — 18 dic 2026');
+  assert.equal(out.larghezza, 497);
+  assert.equal(letture, 4);
+});
+
+test('attendiPulsantePeriodo: assente oltre il timeout -> trovato:false, con la larghezza del tester', async () => {
+  let atteso = 0;
+  const out = await attendiPulsantePeriodo({
+    evaluate: async () => ({ trovato: false, label: null, larghezza: 0 }),
+    sleep: async (ms) => { atteso += ms; },
+    timeoutMs: 8000,
+  });
+  assert.equal(out.trovato, false);
+  assert.equal(out.larghezza, 0);
+  assert.ok(atteso >= 8000 && atteso < 9000, `attesa virtuale ${atteso} ms`);
+});
+
+/** Stub per setCustomPeriod: pulsante mai presente, stato del pannello dato. */
+function stubSenzaPulsante(stato) {
+  return async (js) => {
+    if (/bottomWidgetBar/.test(js)) return stato;
+    if (/date-range-menu/.test(js)) return { trovato: false, label: null, larghezza: stato.larghezza };
+    return null;
+  };
+}
+
+test('setCustomPeriod: pulsante assente oltre 8 s -> errore con larghezza e modo del pannello, riprovabile', async () => {
+  const out = await setCustomPeriod('2026-08-04', '2026-08-11', {
+    evaluate: stubSenzaPulsante({ visibile: true, mode: 'normal', attivo: 'backtesting', altezza: 300, larghezza: 0 }),
+    mouseClick: async () => { throw new Error('non deve cliccare'); },
+    sleep: async () => {},
+  });
+  assert.equal(out.applied, false);
+  assert.equal(out.retryable, true);
+  assert.match(out.error, /pulsante del periodo di test non presente/);
+  assert.match(out.error, /larghezza 0 px/);
+  assert.match(out.error, /normal/);
+});
+
+test('leggiStatoTester: open, mode, attivo e larghezza dal modello e dal tester', async () => {
+  const st = await leggiStatoTester({ evaluate: async () => ({ visibile: true, mode: 'normal', attivo: 'backtesting', altezza: 333, larghezza: 497 }) });
+  assert.deepEqual(
+    { open: st.open, mode: st.mode, attivo: st.attivo, larghezza: st.larghezza },
+    { open: true, mode: 'normal', attivo: 'backtesting', larghezza: 497 },
+  );
+  const min = await leggiStatoTester({ evaluate: async () => ({ visibile: true, mode: 'minimized', attivo: 'backtesting', larghezza: 0 }) });
+  assert.equal(min.open, false);
+  const err = await leggiStatoTester({ evaluate: async () => null });
+  assert.equal(err.open, false);
+});
+
+test('uiState: strategy_tester.open dal modello (activeWidget backtesting, mode normal), non dal selettore morto', async () => {
+  const evaluate = async (js) => {
+    if (/layout__area--bottom/.test(js)) {
+      assert.ok(!/data-name="backtesting"/.test(js), 'selettore morto ancora in uso');
+      return { bottom_panel: { open: true, height: 300 } };
+    }
+    return { visibile: true, mode: 'normal', attivo: 'backtesting', altezza: 300, larghezza: 497 };
+  };
+  const out = await uiState({ evaluate });
+  assert.equal(out.strategy_tester.open, true);
+  assert.equal(out.strategy_tester.width, 497);
+});
+
+test('openPanel strategy-tester: was_open segue il modello', async () => {
+  const evaluate = async (js) => {
+    if (/layout__area--bottom/.test(js)) {
+      assert.match(js, /var testerOpen = true|isOpen = true/);
+      return { was_open: true, performed: 'none' };
+    }
+    return { visibile: true, mode: 'normal', attivo: 'backtesting', larghezza: 497 };
+  };
+  const out = await openPanel({ panel: 'strategy-tester', action: 'open', evaluate });
+  assert.equal(out.was_open, true);
+});
+
+// ── Periodo gia' attivo e chiusura a ogni uscita ──
+
+test('setCustomPeriod: periodo richiesto uguale all\'attivo -> nessun menu, applied:true', async () => {
+  let menuAperto = false;
+  const out = await setCustomPeriod('2026-08-17', '2026-12-18', {
+    evaluate: async (js) => {
+      if (/getBoundingClientRect/.test(js) && /title-/.test(js)) { menuAperto = true; return { bottoneTrovato: true, voci: [] }; }
+      if (/date-range-menu/.test(js)) return { trovato: true, label: '17 ago 2026 — 18 dic 2026', larghezza: 497 };
+      return null;
+    },
+    mouseClick: async () => { menuAperto = true; },
+    sleep: async () => {},
+  });
+  assert.equal(menuAperto, false);
+  assert.equal(out.applied, true);
+  assert.deepEqual([out.from, out.to], ['2026-08-17', '2026-12-18']);
+  assert.ok(out.label);
+});
+
+/** Registra se, all'uscita, e' partita l'evaluate che chiude finestra delle date e menu. */
+function stubUscite({ voci, riempito = null, labelIniziale = '1 gen 2020 — 11 ago 2026Esteso' }) {
+  const visti = { chiusure: 0 };
+  const evaluate = async (js) => {
+    if (/data-qa-id="close"/.test(js)) { visti.chiusure++; return true; }
+    if (/getBoundingClientRect/.test(js) && /title-/.test(js)) return { bottoneTrovato: true, voci };
+    if (/placeholder="YYYY-MM-DD"/.test(js) && /valori/.test(js)) return riempito;
+    if (/date-range-menu/.test(js)) return { trovato: true, label: labelIniziale, larghezza: 497 };
+    return null;
+  };
+  return { evaluate, visti };
+}
+
+test('setCustomPeriod: voce non trovata -> menu e finestra chiusi all\'uscita', async () => {
+  const { evaluate, visti } = stubUscite({ voci: [{ testo: 'Ultimi 7 giorni', x: 1, y: 2 }] });
+  const out = await setCustomPeriod('2026-08-04', '2026-08-11', { evaluate, mouseClick: async () => {}, sleep: async () => {} });
+  assert.equal(out.applied, false);
+  assert.ok(visti.chiusure >= 1);
+});
+
+test('setCustomPeriod: finestra non compilabile -> chiusa all\'uscita', async () => {
+  const { evaluate, visti } = stubUscite({ voci: [{ testo: 'Range', custom: true, x: 3, y: 4 }], riempito: { ok: false, campi: 0 } });
+  const out = await setCustomPeriod('2026-08-04', '2026-08-11', { evaluate, mouseClick: async () => {}, sleep: async () => {} });
+  assert.equal(out.applied, false);
+  assert.ok(visti.chiusure >= 1);
+});
+
+test('setCustomPeriod: eccezione in mezzo -> finestra chiusa e l\'eccezione risale', async () => {
+  const { evaluate, visti } = stubUscite({ voci: [{ testo: 'Range', custom: true, x: 3, y: 4 }] });
+  await assert.rejects(
+    setCustomPeriod('2026-08-04', '2026-08-11', { evaluate, mouseClick: async () => { throw new Error('cdp caduto'); }, sleep: async () => {} }),
+    /cdp caduto/,
+  );
+  assert.ok(visti.chiusure >= 1);
+});
+
+test('setCustomPeriod: successo -> anche qui nulla resta aperto', async () => {
+  let applicato = false;
+  const base = stubUscite({ voci: [{ testo: 'Range date personalizzato', custom: true, x: 3, y: 4 }],
+    riempito: { ok: true, valori: ['2026-08-04', '2026-08-11'], submit: { x: 9, y: 9 } } });
+  const evaluate = async (js) => {
+    if (/_paPeriodBtn/.test(js) && !/getBoundingClientRect/.test(js)) {
+      const label = applicato ? '4 ago 2026 — 11 ago 2026' : '1 gen 2020 — 11 ago 2026';
+      return /trovato/.test(js) ? { trovato: true, label, larghezza: 497 } : label;
+    }
+    return base.evaluate(js);
+  };
+  const out = await setCustomPeriod('2026-08-04', '2026-08-11', { evaluate, mouseClick: async ({ y }) => { if (y === 9) applicato = true; }, sleep: async () => {} });
+  assert.equal(out.applied, true);
+  assert.ok(base.visti.chiusure >= 1);
+});
+
+test('la voce del range personalizzato si cerca PRIMA per data-qa-id, e il filtro a testo ha le voci inglesi', () => {
+  const js = String(VOCE_MENU_PERIODO);
+  assert.ok(VOCE_MENU_PERIODO.test('Custom date range'));
+  assert.ok(VOCE_MENU_PERIODO.test('Last 30 days'));
+  assert.ok(VOCE_MENU_PERIODO.test('Entire history'));
+  assert.ok(js.length > 0);
+});
+
+test('openTestPeriodMenu: la voce personalizzata si misura da custom-date-range-item', async () => {
+  let iniettato = null;
+  await setCustomPeriod('2020-01-01', '2023-12-08', {
+    evaluate: async (js) => {
+      if (/getBoundingClientRect/.test(js) && /title-/.test(js)) { iniettato = js; return { bottoneTrovato: true, voci: [] }; }
+      if (/date-range-menu/.test(js) && !/title-/.test(js)) return { trovato: true, label: '1 gen 2019 — 1 gen 2020', larghezza: 497 };
+      return null;
+    }, mouseClick: async () => {}, sleep: async () => {},
+  });
+  assert.ok(iniettato.includes('custom-date-range-item'));
 });

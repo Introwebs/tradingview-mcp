@@ -60,7 +60,7 @@ export async function batchRun({ symbols, timeframes, action, delay_ms, ohlcv_co
           actionResult = await evaluate(`
             (function() {
               var metrics = {};
-              var panel = document.querySelector('[data-name="backtesting"]') || document.querySelector('[class*="strategyReport"]');
+              var panel = document.querySelector('[class*="backtesting"]') || document.querySelector('[class*="strategyReport"]');
               if (!panel) return { error: 'Strategy Tester not found' };
               var items = panel.querySelectorAll('[class*="reportItem"], [class*="metric"]');
               items.forEach(function(item) {

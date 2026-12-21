@@ -22,7 +22,8 @@
  * -0.0010.
  */
 import { evaluate as realEvaluate } from '../connection.js';
-import { mouseClick as realMouseClick } from './ui.js';
+// Import pigro: ui.js importa questo file (leggiStatoTester), un import statico farebbe un ciclo.
+const realMouseClick = async (...a) => (await import('./ui.js')).mouseClick(...a);
 
 /**
  * ⛔ LA CAUSA DI TUTTO — leggere prima di toccare il grind ⛔
@@ -194,6 +195,46 @@ export function parsePannello(testo) {
 }
 
 /**
+ * Lo stato del pannello Strategy Tester, dal MODELLO (bottomWidgetBar) e non dai pixel, piu' la
+ * larghezza del tester. `[data-name="backtesting"]` non esiste piu': usarlo dava "chiuso" anche a
+ * pannello aperto. La larghezza serve alla diagnosi: con l'editor Pine di fianco il tester scende
+ * sotto ~500 px, il pulsante del periodo perde il testo e a 0 sparisce del tutto.
+ *
+ * @returns {Promise<{open: boolean, mode: string|null, attivo: string|null, larghezza: number, altezza: number, visibile: boolean|null, error?: string}>}
+ */
+export async function leggiStatoTester({ evaluate = realEvaluate } = {}) {
+  const r = await evaluate(`
+    (function() {
+      function v(x) { try { return (x && typeof x.value === 'function') ? x.value() : x; } catch (e) { return null; } }
+      try {
+        var bwb = window.TradingView && window.TradingView.bottomWidgetBar;
+        if (!bwb) return { error: 'window.TradingView.bottomWidgetBar non disponibile' };
+        var tester = document.querySelector('[class*="backtesting"]');
+        return {
+          visibile: v(bwb.isVisible && bwb.isVisible()),
+          mode: v(bwb.mode && bwb.mode()),
+          altezza: v(bwb.height && bwb.height()),
+          attivo: v(bwb.activeWidget && bwb.activeWidget()),
+          larghezza: tester ? tester.offsetWidth : 0,
+        };
+      } catch (e) { return { error: e.message }; }
+    })()
+  `);
+  if (!r || r.error) {
+    return { open: false, mode: null, attivo: null, larghezza: 0, altezza: 0, visibile: null, error: r?.error || 'stato del pannello illeggibile' };
+  }
+  const visibile = r.visibile ?? null;
+  const mode = r.mode ?? null;
+  const attivo = r.attivo ?? null;
+  return {
+    open: visibile === true && mode !== 'minimized' && attivo === 'backtesting',
+    visibile, mode, attivo,
+    larghezza: Number(r.larghezza) || 0,
+    altezza: Number(r.altezza) || 0,
+  };
+}
+
+/**
  * Garantisce che il pannello Strategy Tester sia aperto e non minimizzato.
  *
  * Serve perche' il grind DIPENDE dal pannello per le run con periodo ristretto: se e' minimizzato,
@@ -254,26 +295,12 @@ export async function ensureTesterPanel({
   // DOPO, in una evaluate separata. Rileggerlo nello stesso tick e' come non rileggerlo.
   await sleep(250);
 
-  const stato = await evaluate(`
-    (function() {
-      function v(x) { try { return (x && typeof x.value === 'function') ? x.value() : x; } catch (e) { return null; } }
-      try {
-        var bwb = window.TradingView && window.TradingView.bottomWidgetBar;
-        if (!bwb) return { error: 'window.TradingView.bottomWidgetBar non disponibile' };
-        return {
-          visibile: v(bwb.isVisible && bwb.isVisible()),
-          mode: v(bwb.mode && bwb.mode()),
-          altezza: v(bwb.height && bwb.height()),
-          attivo: v(bwb.activeWidget && bwb.activeWidget()),
-        };
-      } catch (e) { return { error: e.message }; }
-    })()
-  `);
-  if (!stato || stato.error) {
-    return { ok: false, altezza: 0, stato: null, error: stato?.error || 'stato del pannello illeggibile' };
+  const stato = await leggiStatoTester({ evaluate });
+  if (stato.error) {
+    return { ok: false, altezza: 0, stato: null, error: stato.error };
   }
 
-  const ok = stato.visibile === true && stato.mode !== 'minimized' && stato.attivo === 'backtesting';
+  const ok = stato.open;
   const altezza = Number(stato.altezza) || 0;
   if (ok) return { ok: true, altezza, stato };
 

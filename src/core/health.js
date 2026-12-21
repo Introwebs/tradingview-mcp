@@ -2,6 +2,7 @@
  * Core health/discovery/launch logic.
  */
 import { getClient, getTargetInfo, evaluate, CDP_HOST, CDP_PORT } from '../connection.js';
+import { leggiStatoTester } from './btPanel.js';
 import { existsSync, cpSync, rmSync, readdirSync } from 'fs';
 import { execSync, spawn } from 'child_process';
 import { dirname, basename, join } from 'path';
@@ -128,8 +129,8 @@ export async function discover() {
   return { success: true, apis_available: available, apis_total: total, apis: paths };
 }
 
-export async function uiState() {
-  const state = await evaluate(`
+export async function uiState({ evaluate: ev = evaluate } = {}) {
+  const state = await ev(`
     (function() {
       var ui = {};
       var bottom = document.querySelector('[class*="layout__area--bottom"]');
@@ -138,8 +139,6 @@ export async function uiState() {
       ui.right_panel = { open: !!(right && right.offsetWidth > 50), width: right ? right.offsetWidth : 0 };
       var monacoEl = document.querySelector('.monaco-editor.pine-editor-monaco');
       ui.pine_editor = { open: !!monacoEl, width: monacoEl ? monacoEl.offsetWidth : 0, height: monacoEl ? monacoEl.offsetHeight : 0 };
-      var stratPanel = document.querySelector('[data-name="backtesting"]') || document.querySelector('[class*="strategyReport"]');
-      ui.strategy_tester = { open: !!(stratPanel && stratPanel.offsetParent) };
       var widgetbar = document.querySelector('[data-name="widgetbar-wrap"]');
       ui.widgetbar = { open: !!(widgetbar && widgetbar.offsetWidth > 50) };
       ui.buttons = {};
@@ -195,6 +194,11 @@ export async function uiState() {
       return ui;
     })()
   `);
+
+  // Lo stato del tester dal modello della barra inferiore, non dal selettore `data-name="backtesting"`
+  // (morto): a pannello aperto dava `open: false`.
+  const t = await leggiStatoTester({ evaluate: ev });
+  state.strategy_tester = { open: t.open, mode: t.mode, active_widget: t.attivo, width: t.larghezza };
 
   return { success: true, ...state };
 }

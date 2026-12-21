@@ -24,32 +24,48 @@
  */
 import { evaluate as realEvaluate } from '../connection.js';
 import { mouseClick as realMouseClick } from './ui.js';
+import { leggiStatoTester } from './btPanel.js';
 
 /**
- * Le voci del menu del periodo di test. Il range personalizzato si riconosce da "personalizzat"
- * e NON dal testo intero: TradingView ha gia' rinominato la voce una volta ("Intervallo date
- * personalizzato" -> "Range date personalizzato", visto dal vivo il 2026-11-15) e il filtro a testo
- * esatto la scartava, fermando il grind con period_not_applied mentre la voce c'era.
+ * Le voci del menu del periodo di test (fallback a testo: la voce personalizzata si cerca PRIMA per
+ * `data-qa-id="custom-date-range-item"`, che non dipende dalla lingua). Il range personalizzato si
+ * riconosce da "personalizzat" e NON dal testo intero: TradingView ha gia' rinominato la voce una
+ * volta ("Intervallo date personalizzato" -> "Range date personalizzato", visto dal vivo il
+ * 2026-11-15) e il filtro a testo esatto la scartava, fermando il grind con period_not_applied.
+ * Le voci inglesi ("Last N days", "Entire history", "Custom date range", "Chart range") sono gli
+ * equivalenti noti e NON sono verificate dal vivo: TradingView in inglese non e' stato letto.
  */
-export const VOCE_MENU_PERIODO = /^(Ultimi \d+ giorni|Storico completo|.{0,30}personalizzat.{0,10}|Intervallo grafico.*)$/i;
+export const VOCE_MENU_PERIODO = /^(Ultimi \d+ giorni|Storico completo|.{0,30}personalizzat.{0,10}|Intervallo grafico.*|Last \d+ days|Entire history|Custom date range|Chart range.*)$/i;
 
-const MESI = { gen: 1, feb: 2, mar: 3, apr: 4, mag: 5, giu: 6, lug: 7, ago: 8, set: 9, ott: 10, nov: 11, dic: 12 };
+const MESI = {
+  gen: 1, feb: 2, mar: 3, apr: 4, mag: 5, giu: 6, lug: 7, ago: 8, set: 9, ott: 10, nov: 11, dic: 12,
+  jan: 1, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, dec: 12,
+};
 
-/** "4 ago 2026" -> "2026-08-04". null se non riconosciuto. */
-export function parseDataItaliana(s) {
-  const m = /(\d{1,2})\s+([a-z]{3})[a-z.]*\s+(\d{4})/i.exec(String(s || ''));
-  if (!m) return null;
-  const mese = MESI[m[2].toLowerCase()];
+function isoData(anno, meseTesto, giorno) {
+  const mese = MESI[String(meseTesto).slice(0, 3).toLowerCase()];
   if (!mese) return null;
-  return `${m[3]}-${String(mese).padStart(2, '0')}-${String(Number(m[1])).padStart(2, '0')}`;
+  return `${anno}-${String(mese).padStart(2, '0')}-${String(Number(giorno)).padStart(2, '0')}`;
 }
+
+/** "4 ago 2026", "4 Aug 2026" o "Aug 4, 2026" -> "2026-08-04". null se non riconosciuto. */
+export function parseData(s) {
+  const t = String(s || '');
+  const m = /(\d{1,2})\s+([a-z]{3})[a-z.]*\s+(\d{4})/i.exec(t);
+  if (m) return isoData(m[3], m[2], m[1]);
+  const e = /([a-z]{3})[a-z.]*\s+(\d{1,2}),?\s+(\d{4})/i.exec(t);
+  return e ? isoData(e[3], e[1], e[2]) : null;
+}
+
+/** Nome storico di `parseData`, ancora usato altrove. */
+export const parseDataItaliana = parseData;
 
 /** "4 ago 2026 — 11 ago 2026Esteso" -> {from, to}. Regge sia l'em-dash sia il trattino. */
 export function parseEtichettaPeriodo(label) {
   const testo = String(label || '').replace(/Esteso/gi, '').trim();
   const parti = testo.split(/[—–-]/).map((x) => x.trim()).filter(Boolean);
   if (parti.length < 2) return { from: null, to: null, label: testo };
-  return { from: parseDataItaliana(parti[0]), to: parseDataItaliana(parti[parti.length - 1]), label: testo };
+  return { from: parseData(parti[0]), to: parseData(parti[parti.length - 1]), label: testo };
 }
 
 /**
@@ -64,7 +80,8 @@ export function parseEtichettaPeriodo(label) {
  * Si riconosce invece dal CONTENUTO, che e' quello che il pulsante ha sempre: un range di date,
  * oppure uno dei preset del menu. Esportata perche' e' testabile solo cosi': dentro `BTN_JS` viene
  * iniettata la stessa identica funzione (via `String`), quindi non esistono due copie da tenere
- * allineate.
+ * allineate. Deve restare autonoma (niente riferimenti esterni). Le forme inglesi
+ * ("Aug 17, 2026", "17 Aug 2026", "Entire history") non sono verificate dal vivo.
  */
 export function etichettaSembraPeriodo(t) {
   if (!t) return false;
@@ -72,19 +89,32 @@ export function etichettaSembraPeriodo(t) {
   if (s.length > 80) return false;
   // "3 mag 2026 — 11 ago 2026", con o senza badge appiccicato in coda.
   if (/\d{1,2}\s+[a-z]{3}[a-z.]*\s+\d{4}/i.test(s)) return true;
-  // I preset: "Intervallo grafico disponibile", "Storico completo", "Ultimi 30 giorni".
-  return /^(Intervallo grafico|Storico completo|Ultimi \d+ giorni)/i.test(s.replace(/Esteso/ig, '').trim());
+  // "Aug 17, 2026 — Dec 18, 2026" (TradingView in inglese).
+  if (/[a-z]{3}[a-z.]*\s+\d{1,2},?\s+\d{4}/i.test(s)) return true;
+  // I preset: "Intervallo grafico disponibile", "Storico completo", "Ultimi 30 giorni" e gli inglesi.
+  return /^(Intervallo grafico|Storico completo|Ultimi \d+ giorni|Chart range|Entire history|Last \d+ days)/i.test(s.replace(/Esteso/ig, '').trim());
 }
 
-/** JS iniettato: trova il pulsante del periodo di test dentro il pannello Strategy Tester. */
+/**
+ * JS iniettato: trova il pulsante del periodo di test. Ordine degli appigli: `data-qa-id`, poi
+ * `aria-label`, poi il testo. Sotto ~500 px di tester (editor Pine di fianco) il pulsante perde il
+ * testo visibile ma `data-qa-id` e `aria-label` restano; l'aria-label non ha il badge "Esteso".
+ */
 const BTN_JS = `
   ${String(etichettaSembraPeriodo)}
+  function _paPeriodLabel(b) {
+    var a = (b.getAttribute('aria-label') || '').trim();
+    if (a && etichettaSembraPeriodo(a)) return a;
+    return (b.textContent || '').trim();
+  }
   function _paPeriodBtn() {
+    var diretto = document.querySelector('[data-qa-id="date-range-menu"]');
+    if (diretto) return diretto;
     // Ancorato al pannello: fuori di li' un'altra etichetta con una data non c'entra nulla.
     var scope = document.querySelector('[class*="backtesting"]') || document;
     var bs = scope.querySelectorAll('button');
     for (var i = 0; i < bs.length; i++) {
-      if (etichettaSembraPeriodo((bs[i].textContent || '').trim())) return bs[i];
+      if (etichettaSembraPeriodo(_paPeriodLabel(bs[i]))) return bs[i];
     }
     return null;
   }
@@ -96,11 +126,41 @@ export async function readTestPeriod({ evaluate = realEvaluate } = {}) {
     (function() {
       ${BTN_JS}
       var b = _paPeriodBtn();
-      return b ? (b.textContent || '').trim() : null;
+      return b ? _paPeriodLabel(b) : null;
     })()
   `);
   if (!label) return { label: null, from: null, to: null };
   return parseEtichettaPeriodo(label);
+}
+
+/**
+ * Aspetta che il pulsante del periodo compaia (fino a `timeoutMs`). Serve a chi lo usa subito dopo
+ * aver aperto il pannello: il tester si ridisegna e per qualche istante il pulsante non c'e'. La
+ * lettura singola `readTestPeriod` resta veloce e non aspetta.
+ *
+ * @returns {Promise<{trovato: boolean, label: string|null, larghezza: number}>} `larghezza` e' quella
+ *   del tester all'ultima lettura: a 0 il pannello e' coperto dall'editor.
+ */
+export async function attendiPulsantePeriodo({
+  evaluate = realEvaluate, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), timeoutMs = 8000,
+} = {}) {
+  const passo = 250;
+  let atteso = 0;
+  let ultima = { trovato: false, label: null, larghezza: 0 };
+  for (;;) {
+    const r = await evaluate(`
+      (function() {
+        ${BTN_JS}
+        var b = _paPeriodBtn();
+        var tester = document.querySelector('[class*="backtesting"]');
+        return { trovato: !!b, label: b ? _paPeriodLabel(b) : null, larghezza: tester ? tester.offsetWidth : 0 };
+      })()
+    `);
+    ultima = { trovato: !!r?.trovato, label: r?.label ?? null, larghezza: Number(r?.larghezza) || 0 };
+    if (ultima.trovato || atteso >= timeoutMs) return ultima;
+    await sleep(passo);
+    atteso += passo;
+  }
 }
 
 /**
@@ -120,10 +180,17 @@ export async function openTestPeriodMenu({ evaluate = realEvaluate } = {}) {
       if (!b) return { bottoneTrovato: false, voci: [] };
       b.click();
       var out = [];
+      // La voce del range personalizzato per data-qa-id: non dipende dalla lingua.
+      var cu = document.querySelector('[data-qa-id="custom-date-range-item"]');
+      if (cu) {
+        var cr = cu.getBoundingClientRect();
+        out.push({ testo: (cu.textContent || '').trim(), custom: true, x: Math.round(cr.x + cr.width / 2), y: Math.round(cr.y + cr.height / 2) });
+      }
       var all = document.querySelectorAll('div[class*="title-"]');
       for (var i = 0; i < all.length; i++) {
         var t = (all[i].textContent || '').trim();
         if (!(${String(VOCE_MENU_PERIODO)}).test(t)) continue;
+        if (cu && /personalizzat|custom date/i.test(t)) continue; // gia' presa per data-qa-id
         var node = all[i];
         for (var up = 0; up < 4 && node; up++) {
           var rr = node.getBoundingClientRect();
@@ -151,6 +218,36 @@ export async function closeTestPeriodMenu({ evaluate = realEvaluate } = {}) {
 }
 
 /**
+ * Chiude la finestra delle date e il menu del periodo, se sono rimasti aperti. Si chiama a OGNI
+ * uscita di `setCustomPeriod`: con il periodo richiesto uguale all'attivo la finestra restava
+ * aperta, e un overlay aperto sporca la run dopo. Il pulsante `[data-qa-id="close"]` si preme solo
+ * se sta nella stessa finestra dei campi data (altrimenti potrebbe essere di un'altra cosa);
+ * altrimenti Escape.
+ */
+export async function chiudiPopupPeriodo({ evaluate = realEvaluate } = {}) {
+  await evaluate(`
+    (function() {
+      function esc() { try { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch (e) {} }
+      try {
+        var ins = document.querySelectorAll('input[placeholder="YYYY-MM-DD"]');
+        if (ins.length) {
+          var box = ins[0].parentElement, chiuso = false;
+          for (var up = 0; up < 8 && box && !chiuso; up++) {
+            var x = box.querySelector && box.querySelector('[data-qa-id="close"]');
+            if (x && box.querySelectorAll('input[placeholder="YYYY-MM-DD"]').length >= 2) { x.click(); chiuso = true; }
+            box = box.parentElement;
+          }
+          if (!chiuso) esc();
+        }
+        var b = document.querySelector('[data-qa-id="date-range-menu"]');
+        if (b && b.getAttribute('aria-expanded') === 'true') esc();
+      } catch (e) {}
+      return true;
+    })()
+  `);
+}
+
+/**
  * Imposta un periodo arbitrario via "Intervallo date personalizzato".
  *
  * @param {string} from  data ISO YYYY-MM-DD
@@ -158,6 +255,7 @@ export async function closeTestPeriodMenu({ evaluate = realEvaluate } = {}) {
  * @returns {Promise<{applied: boolean, label: string|null, from: string|null, to: string|null, error?: string}>}
  *          `from`/`to` di ritorno sono quelli che TradingView ha REALMENTE applicato, riletti
  *          dall'etichetta -- non quelli richiesti. Se non coincidono, e' il chiamante a decidere.
+ *          Se il periodo richiesto e' gia' quello attivo non si tocca niente: stessa forma di un successo.
  */
 export async function setCustomPeriod(from, to, {
   evaluate = realEvaluate, mouseClick = realMouseClick, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -165,17 +263,28 @@ export async function setCustomPeriod(from, to, {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(from)) || !/^\d{4}-\d{2}-\d{2}$/.test(String(to))) {
     return { applied: false, label: null, from: null, to: null, error: `date non ISO: ${from} / ${to}` };
   }
+  try {
+    return await impostaPeriodo(from, to, { evaluate, mouseClick, sleep });
+  } finally {
+    // Qualunque uscita (successo, errore, eccezione): niente menu ne' finestra aperti.
+    try { await chiudiPopupPeriodo({ evaluate }); } catch { /* il risultato vero non si perde per questo */ }
+  }
+}
+
+async function impostaPeriodo(from, to, { evaluate, mouseClick, sleep }) {
+  const att = await attendiPulsantePeriodo({ evaluate, sleep });
+  if (!att.trovato) return erroreSenzaPulsante({ evaluate, larghezza: att.larghezza });
+
+  // Gia' quello giusto: riaprire il menu lascerebbe la finestra delle date aperta e non serve.
+  const attuale = parseEtichettaPeriodo(att.label);
+  if (attuale.from === from && attuale.to === to) {
+    return { applied: true, label: attuale.label, from: attuale.from, to: attuale.to };
+  }
 
   const { bottoneTrovato, voci } = await openTestPeriodMenu({ evaluate });
-  if (!bottoneTrovato) {
-    return {
-      applied: false, label: null, from: null, to: null, retryable: true,
-      error: 'pulsante del periodo di test non presente: il pannello Strategy Tester e\' chiuso o minimizzato',
-    };
-  }
-  const custom = voci.find((v) => /personalizzat/i.test(v.testo));
+  if (!bottoneTrovato) return erroreSenzaPulsante({ evaluate, larghezza: att.larghezza });
+  const custom = voci.find((v) => v.custom) || voci.find((v) => /personalizzat|custom date/i.test(v.testo));
   if (!custom) {
-    await closeTestPeriodMenu({ evaluate });
     const elenco = voci.length ? voci.map((v) => v.testo).join(' | ') : '(menu vuoto)';
     return {
       applied: false, label: null, from: null, to: null,
@@ -211,11 +320,9 @@ export async function setCustomPeriod(from, to, {
   `);
 
   if (!riempito || !riempito.ok || !riempito.submit) {
-    await closeTestPeriodMenu({ evaluate });
     return { applied: false, label: null, from: null, to: null, error: `dialog delle date non compilabile (campi: ${riempito?.campi ?? 0})` };
   }
   if (riempito.valori[0] !== from || riempito.valori[1] !== to) {
-    await closeTestPeriodMenu({ evaluate });
     return { applied: false, label: null, from: null, to: null, error: `i campi data non hanno accettato i valori: ${riempito.valori.join(' / ')}` };
   }
 
@@ -226,5 +333,18 @@ export async function setCustomPeriod(from, to, {
   return {
     applied: letto.from === from && letto.to === to,
     label: letto.label, from: letto.from, to: letto.to,
+  };
+}
+
+/** Pulsante assente anche dopo l'attesa: dice larghezza e modo del pannello, e come rimediare. */
+async function erroreSenzaPulsante({ evaluate, larghezza }) {
+  let stato = null;
+  try { stato = await leggiStatoTester({ evaluate }); } catch { /* il messaggio si da' lo stesso */ }
+  const px = stato?.larghezza || larghezza || 0;
+  const modo = stato?.mode ?? 'sconosciuto';
+  return {
+    applied: false, label: null, from: null, to: null, retryable: true,
+    error: `pulsante del periodo di test non presente: il pannello Strategy Tester e' chiuso, minimizzato o coperto `
+      + `(larghezza ${px} px, modo ${modo}). Riapri il pannello Strategy Tester o allarga la finestra di TradingView.`,
   };
 }
