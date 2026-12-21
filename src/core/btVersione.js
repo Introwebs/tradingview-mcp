@@ -380,13 +380,24 @@ export const rimedioVersione = (numero) => `Cosa fare: apri la ${numero} nella p
 export const avvisoNonVerificata = (numero, motivo) => `Non ho potuto verificare che sul grafico ci sia la ${numero} (${motivo || 'codice non leggibile'}): proseguo`;
 
 /**
+ * Il fermo di una campagna di ricerca: la versione giusta non si carica da soli, perche' partirebbe con
+ * altre Proprieta' e altri input. Lo stesso testo per bt_phase e bt_grind.
+ *
+ * @param {string} esito  cosa e' rimasto com'era
+ * @param {string} poi    la fine della frase, dopo le Proprieta' da rimettere
+ */
+export const fermoCampagna = (numero, esito, poi) => `La campagna è della ${numero}, sul grafico c'è un altro codice. ${esito}. `
+  + `${rimedioVersione(numero)}. La versione appena messa parte dai valori del codice: rimetti le Proprietà della campagna (capitale, commissioni, size)${poi}.`;
+
+/**
  * Verifica la versione e, se sul grafico ce n'e' un'altra, mette quella giusta.
  *
  * @param {string} o.soggetto  chi pretende la versione, col verbo: «Il backtest è»
+ * @param {string} [o.fermo]    solo verifica: con un altro codice non si carica niente e questo e' l'errore
  * @returns {Promise<{entity_id: string, avviso?: string, caricata?: object, errore?: string}>}
  *   `entity_id` e' quello da usare da qui in poi: cambia quando si carica una versione.
  */
-export async function portaVersione({ entity_id, versione, soggetto, mantieni_proprieta = false }, deps = {}) {
+export async function portaVersione({ entity_id, versione, soggetto, mantieni_proprieta = false, fermo = null }, deps = {}) {
   const { api, nota = async () => {}, verificaVersione: verifica = verificaVersione, caricaVersione: carica = caricaVersione } = deps;
   const numero = versione.version_number;
   const v = await verifica({ entity_id, version_id: versione.id }, { api });
@@ -396,6 +407,7 @@ export async function portaVersione({ entity_id, versione, soggetto, mantieni_pr
     await nota(avviso);
     return { entity_id, avviso };
   }
+  if (fermo) return { entity_id, errore: fermo };
   const diversa = `${soggetto} della ${numero}, sul grafico c'è un altro codice`;
   await nota(`${diversa}: cerco la ${numero} fra le versioni salvate su TradingView`);
   const c = await carica({ script_id: v.script_id, version_id: versione.id, entity_id, mantieni_proprieta }, { api });

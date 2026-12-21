@@ -45,7 +45,7 @@ import { toFinalizePayload, fingerprint } from './btMetrics.js';
 import { misuraProva, fpNotoO, stessoSymbol } from './btProva.js';
 import { risolviMappa, verificaMappa, daApplicare, configLetta, chiaveMappa } from './btMappa.js';
 import { creaRegistro } from './btRegistro.js';
-import { verificaVersione as realVerificaVersione, avvisoNonVerificata, rimedioVersione } from './btVersione.js';
+import { verificaVersione as realVerificaVersione, avvisoNonVerificata, fermoCampagna } from './btVersione.js';
 
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -290,8 +290,11 @@ export async function eseguiFase(opts, deps = {}) {
     if (v.ok === false) {
       return ferma({
         kind: 'version_mismatch',
-        detail: `La campagna è della ${numero}, sul grafico c'è un altro codice. Nessuna prova è partita${ripresa ? '' : ' e la fase non è stata dichiarata'}. `
-          + `${rimedioVersione(numero)}. La versione appena messa parte dai valori del codice: rimetti le Proprietà della campagna (capitale, commissioni, size), poi richiama bt_phase${ripresa ? ` con phase_id ${phase_id}` : ''}.`,
+        detail: fermoCampagna(
+          numero,
+          `Nessuna prova è partita${ripresa ? '' : ' e la fase non è stata dichiarata'}`,
+          `, poi richiama bt_phase${ripresa ? ` con phase_id ${phase_id}` : ''}`,
+        ),
       });
     }
     if (v.ok !== true) {

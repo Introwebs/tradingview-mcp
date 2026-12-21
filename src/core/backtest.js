@@ -44,7 +44,7 @@ import { toFinalizePayload, fingerprint } from './btMetrics.js';
 import { classeErrore, tettoTentativi } from './btErrori.js';
 import { misuraProva, giornoISO, fpNotoO } from './btProva.js';
 import { risolviMappa, daApplicare } from './btMappa.js';
-import { portaVersione, verificaVersione as realVerificaVersione, caricaVersione as realCaricaVersione } from './btVersione.js';
+import { portaVersione, fermoCampagna, verificaVersione as realVerificaVersione, caricaVersione as realCaricaVersione } from './btVersione.js';
 
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -236,19 +236,29 @@ export async function grindSession(opts, deps = {}) {
     opzioni: { recalc_timeout_ms, recalc_stable_checks, recalc_step_ms, recalc_start_grace_ms },
     leggiPadre: (id) => api.getBacktest(id),
   };
-  // La versione che la run pretende (`expected_version`: sola misura e varianti di costo). Si verifica
+  // La versione che la run pretende (`expected_version`: run di campagna e varianti di costo). Si verifica
   // una volta per versione, prima di segnare la run e di qualunque input. Torna il fermo, o null.
+  // Con `load: false` (le run di una ricerca) si verifica soltanto, come bt_phase: gli input fuori dalla
+  // configurazione della run e le Proprieta' vengono dal grafico, e caricare li cambierebbe in silenzio.
   let versioneVista = null;
   let inMano = null; // la run gia' presa dalla coda per sapere quale versione pretende
   let sullaVersione = {};
   const assicuraVersione = async (run) => {
     const versione = run.expected_version;
     if (!versione?.id || versione.id === versioneVista) return null;
-    const richiesta = await riferimentoRichiesta({ readDeepState, sleep, now, timeoutMs: Math.max(recalc_timeout_ms, 60000) });
+    const soloVerifica = versione.load === false;
+    const richiesta = soloVerifica ? null : await riferimentoRichiesta({ readDeepState, sleep, now, timeoutMs: Math.max(recalc_timeout_ms, 60000) });
     const v = await portaVersione(
       // Il grind non scrive le Proprieta': misura con quelle del grafico, che la piattaforma ha gia'
       // registrato come condizioni della misura. Un'altra versione deve portarsele dietro.
-      { entity_id, versione, soggetto: run.parent_backtest_id ? 'Il backtest è' : 'La misura è', mantieni_proprieta: true },
+      {
+        entity_id, versione, soggetto: run.parent_backtest_id ? 'Il backtest è' : 'La misura è', mantieni_proprieta: true,
+        fermo: soloVerifica ? fermoCampagna(
+          versione.version_number,
+          `La run ${run.id} resta in coda e niente è stato misurato`,
+          ' e gli input che la configurazione della run non elenca, poi rilancia',
+        ) : null,
+      },
       { api, nota: (m) => api.progress(command_id, m), verificaVersione, caricaVersione },
     );
     if (v.errore) return { kind: 'version_mismatch', detail: v.errore };

@@ -1714,7 +1714,7 @@ test('le righe restano complete e i tempi si riassumono su di esse', async () =>
   assert.equal(out.timing.run[0].esito, 'done');
 });
 
-// --- La versione della strategia (sola misura e varianti di costo) --------------------------------
+// --- La versione della strategia (`expected_version`) --------------------------------
 
 const ATTESA = { id: 16, version_number: '1.6.0' };
 const runMisura = (over = {}) => ({ id: 1, symbol: 'EURUSD', timeframe: '15', input_set: { in_0: 2 }, label: 'a', expected_version: ATTESA, ...over });
@@ -1763,7 +1763,50 @@ test('versione non verificabile: avviso e si misura', async () => {
   assert.equal(seen.progress.filter((m) => /Non ho potuto verificare/.test(m)).length, 1);
 });
 
-test('run di ricerca (expected_version null o assente): la versione non si verifica mai', async () => {
+// Finalista, verifica e alternative di una ricerca: `load: false`.
+const SOLO_VERIFICA = { ...ATTESA, load: false };
+
+test('load false e codice diverso: stop senza caricare, senza toccare gli input e senza segnare la run', async () => {
+  const { deps, seen } = makeDeps({ runs: [runMisura({ expected_version: SOLO_VERIFICA }), runMisura({ id: 2, expected_version: SOLO_VERIFICA })], metricsSeq: sequenza });
+  const passi = traccia(deps);
+  deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+  deps.caricaVersione = async () => { throw new Error('non deve essere chiamata'); };
+  const out = await grindSession(OPZ, deps);
+  assert.deepEqual(passi, []);
+  assert.deepEqual([out.stopped_reason.kind, out.stopped_reason.run_id, out.executed, out.failed, out.rows.length, 'version_loaded' in out], ['version_mismatch', 1, 0, 0, 0, false]);
+  assert.match(out.stopped_reason.detail, /La campagna è della 1\.6\.0, sul grafico c'è un altro codice.*resta in coda.*Cosa fare.*Proprietà.*input.*rilancia/);
+  assert.doesNotMatch(seen.progress.join('\n'), /cerco la/);
+});
+
+test('load false: versione giusta verificata una volta sola, non verificabile avvisa e misura', async () => {
+  for (const [v, avviso] of [[{ ok: true }, false], [{ ok: null, motivo: 'TradingView non risponde' }, true]]) {
+    const { deps } = makeDeps({ runs: [runMisura({ expected_version: SOLO_VERIFICA }), runMisura({ id: 2, input_set: { in_0: 3 }, expected_version: SOLO_VERIFICA })], metricsSeq: sequenza });
+    let verifiche = 0;
+    deps.verificaVersione = async () => { verifiche += 1; return v; };
+    const out = await grindSession(OPZ, deps);
+    assert.deepEqual([out.executed, verifiche, 'version_warning' in out], [2, 1, avviso]);
+  }
+});
+
+test('load true esplicito: si carica come quando il campo manca', async () => {
+  const { deps } = makeDeps({ runs: [runMisura({ expected_version: { ...ATTESA, load: true } })], metricsSeq: sequenza });
+  deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+  deps.caricaVersione = async () => ({ ok: true, entity_id: 'ent2', tv_version: '2.0' });
+  const out = await grindSession(OPZ, deps);
+  assert.deepEqual([out.executed, out.entity_id], [1, 'ent2']);
+});
+
+test('load false e strategia in errore di un altra versione: version_mismatch, niente si carica', async () => {
+  const { deps } = makeDeps({ runs: [runMisura({ expected_version: SOLO_VERIFICA })], metricsSeq: sequenza });
+  const passi = traccia(deps);
+  deps.readStudyStatus = async () => ({ ok: false, type: 3, error: 'rotta' });
+  deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+  deps.caricaVersione = async () => { throw new Error('non deve essere chiamata'); };
+  const out = await grindSession(OPZ, deps);
+  assert.deepEqual([out.stopped_reason.kind, passi], ['version_mismatch', []]);
+});
+
+test('run senza versione dichiarata (null o assente): la versione non si verifica mai', async () => {
   const { deps } = makeDeps({ runs: [runMisura({ expected_version: null }), { id: 2, symbol: 'EURUSD', timeframe: '15', input_set: { in_0: 3 } }], metricsSeq: sequenza });
   deps.verificaVersione = async () => { throw new Error('non deve essere chiamata'); };
   const out = await grindSession(OPZ, deps);
