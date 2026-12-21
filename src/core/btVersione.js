@@ -51,17 +51,24 @@ async function leggiIdentita(entityId, evaluate) {
   }
 }
 
+/** Nella pagina: una richiesta che non risponde in 10 s vale come non letta, invece di tenere appesa la chiamata. */
+const ENTRO = `(function(p) {
+  var t;
+  var scade = new Promise(function(res) { t = setTimeout(function() { res({ motivo: 'nessuna risposta in tempo' }); }, 10000); });
+  return Promise.race([p, scade]).then(function(r) { clearTimeout(t); return r; });
+})`;
+
 /** Il sorgente di una versione salvata: `{ source }`, `{ assente: true }` (404) o `{ motivo }`. */
 async function leggiSorgente(scriptId, versione, evaluate) {
   try {
     return await evaluate(`
-      fetch('${FACADE}/get/' + encodeURIComponent(${safeString(scriptId)}) + '/' + ${safeString(versione)}, { credentials: 'include' })
+      ${ENTRO}(fetch('${FACADE}/get/' + encodeURIComponent(${safeString(scriptId)}) + '/' + ${safeString(versione)}, { credentials: 'include' })
         .then(function(r) {
           if (r.status === 404) return { assente: true };
           if (!r.ok) return { motivo: 'HTTP ' + r.status };
           return r.json().then(function(d) { return { source: (d && d.source) || '' }; });
         })
-        .catch(function(e) { return { motivo: e.message }; })
+        .catch(function(e) { return { motivo: e.message }; }))
     `, { awaitPromise: true }) ?? { motivo: 'nessuna risposta dalla pagina' };
   } catch (e) {
     return { motivo: e.message };
@@ -72,10 +79,10 @@ async function leggiSorgente(scriptId, versione, evaluate) {
 async function scriptSalvati(evaluate) {
   try {
     const l = await evaluate(`
-      fetch('${FACADE}/list/?filter=saved', { credentials: 'include' })
+      ${ENTRO}(fetch('${FACADE}/list/?filter=saved', { credentials: 'include' })
         .then(function(r) { return r.json(); })
         .then(function(l) { return l.map(function(s) { return { id: s.scriptIdPart, nomi: [s.scriptName || '', s.scriptTitle || ''], ultima: parseInt(s.version, 10) }; }); })
-        .catch(function() { return null; })
+        .catch(function() { return null; }))
     `, { awaitPromise: true });
     return Array.isArray(l) ? l.filter((s) => s.id && s.ultima > 0) : null;
   } catch {
@@ -318,6 +325,7 @@ async function cercaScript(nome, scriptId, code, evaluate) {
   const salvati = await scriptSalvati(evaluate);
   if (!salvati) return { motivo: 'l\'elenco degli script salvati su TradingView non si legge' };
   const atteso = String(nome ?? '').trim().toLowerCase();
+  const nomeDi = (s) => s.nomi.find((n) => n.trim()) ?? s.id;
   const suo = (s) => s.id === scriptId || s.nomi.some((n) => n.trim().toLowerCase() === atteso);
   let illeggibili = 0;
   let motivo = 'nessuno degli script salvati in questo account TradingView ha quel codice';
@@ -325,13 +333,13 @@ async function cercaScript(nome, scriptId, code, evaluate) {
     const { versione, illeggibili: n, motivo: perche } = await cercaVersione(s, code, evaluate);
     illeggibili += n;
     if (s.id === scriptId) motivo = `${perche}, e nemmeno gli altri script salvati`;
-    if (versione) return { script_id: s.id, versione };
+    if (versione) return { script_id: s.id, script_name: nomeDi(s), versione };
   }
   for (const s of salvati.filter((x) => !suo(x))) {
     const versione = `${s.ultima}.0`;
     const r = await leggiSorgente(s.id, versione, evaluate);
     if (r.motivo) illeggibili += 1;
-    else if (normalizzaCodice(r.source) === code) return { script_id: s.id, versione };
+    else if (normalizzaCodice(r.source) === code) return { script_id: s.id, script_name: nomeDi(s), versione };
   }
   return illeggibili ? { motivo: `${motivo} (${illeggibili} codici non si sono potuti leggere)` } : { motivo, assente: true };
 }
@@ -353,7 +361,7 @@ async function cercaScript(nome, scriptId, code, evaluate) {
  *
  * `riferimento`: la richiesta di backtest letta prima del carico, per il segno «report da provare».
  *
- * @returns {Promise<{ok: true, entity_id, script_id, tv_version, version_number, proprieta_default?, input_diversi?} | {ok: false, motivo, assente?, definitivo?, rimedio?, guasto?}>}
+ * @returns {Promise<{ok: true, entity_id, script_id, script_name, tv_version, version_number, proprieta_default?, input_diversi?} | {ok: false, motivo, assente?, definitivo?, rimedio?, guasto?}>}
  *   `assente`: il codice cercato non e' fra i salvati. `definitivo`: il codice di una causa che riprovando non
  *   cambia. `rimedio`: cosa fare, quando non e' quello generale. Senza nessuno dei due e' un guasto di passaggio; `guasto` e' il suo codice, se la colpa e' della piattaforma.
  */
@@ -374,17 +382,19 @@ export async function caricaVersione({ script_id = null, nome = null, version_id
     }) };
   }
 
+  const nomeSulGrafico = async () => (await elencoStudi(evaluate))?.find((s) => s.id === entity_id)?.name;
+  const cercata = await cercaScript(nome ?? await nomeSulGrafico(), script_id, atteso.code, evaluate);
+  const { versione } = cercata;
+  if (!versione) return { ...no(cercata.motivo), ...(cercata.assente && { assente: true }) };
+  script_id = cercata.script_id;
+
+  // Si legge dopo la ricerca, che puo' durare: intanto una persona puo' aver cambiato il grafico.
   // L'elenco di prima serve a riconoscere cio' che si e' aggiunto anche quando TradingView non ne
   // restituisce l'id: senza, un doppione potrebbe restare sul grafico.
   const prima = await elencoStudi(evaluate);
   if (!prima) return no('non riesco a leggere gli studi sul grafico');
   const idPrima = new Set(prima.map((s) => s.id));
   if (entity_id && !idPrima.has(entity_id)) return no('la strategia da sostituire non è più sul grafico');
-
-  const cercata = await cercaScript(nome ?? prima.find((s) => s.id === entity_id)?.name, script_id, atteso.code, evaluate);
-  const { versione } = cercata;
-  if (!versione) return { ...no(cercata.motivo), ...(cercata.assente && { assente: true }) };
-  script_id = cercata.script_id;
 
   let nuovo = null;
   let toltaLaVecchia = false; // chiesto di toglierla: da qui puo' sparire in qualunque momento
@@ -433,9 +443,11 @@ export async function caricaVersione({ script_id = null, nome = null, version_id
       // Subito dopo "Can't parse pine" lo studio si dichiara ancora sano e da' valori sbagliati (visto
       // dal vivo il 21/12/2026): lo dice solo il tester.
       const tester = await readDeepState();
-      proprietaDefault = letta.vuota || !(await readStudyStatus(entity_id, { evaluate })).ok
+      proprietaDefault = !(await readStudyStatus(entity_id, { evaluate })).ok
         || (tester?.status === 3 && studioCorrotto(tester.error));
       if (!proprietaDefault) {
+        // Vuote senza un errore: lo studio non si legge o non c'e' piu'. Non e' un permesso a usare quelle del codice.
+        if (letta.vuota) return { ...no('non riesco a leggere le Proprietà della strategia sul grafico'), rimedio: mettila(versione) };
         proprieta = letta.proprieta;
         const nonLette = Object.values(proprieta).filter((p) => p.value === null).map((p) => p.name);
         if (nonLette.length) return { ...no(`non riesco a leggere queste Proprietà della strategia sul grafico: ${nonLette.join(', ')}`), rimedio: mettila(versione) };
@@ -488,7 +500,7 @@ export async function caricaVersione({ script_id = null, nome = null, version_id
     return annulla(`errore durante il cambio: ${e.message}`);
   }
   return {
-    ok: true, entity_id: nuovo, script_id, tv_version: versione, version_number: atteso.version_number,
+    ok: true, entity_id: nuovo, script_id, script_name: cercata.script_name, tv_version: versione, version_number: atteso.version_number,
     ...(proprietaDefault && { proprieta_default: true }),
     ...(inputDiversi.length && { input_diversi: inputDiversi }),
   };
@@ -548,11 +560,12 @@ export async function portaVersione({ entity_id, versione, soggetto, mantieni_pr
   if (!c.ok) {
     return { entity_id, ...(c.definitivo === 'version_code_unavailable' && { guasto: c.definitivo }), errore: `${diversa}. Non sono riuscito a mettere la ${numero}: ${c.motivo}. ${c.assente ? `${rimedioVersione(numero)}; poi rilancia` : c.rimedio}.` };
   }
-  await nota(`Sul grafico adesso c'è la ${numero} (versione ${c.tv_version} su TradingView) al posto della versione ${v.tv_version}`
+  const altroScript = !!c.script_id && c.script_id !== v.script_id;
+  await nota(`Sul grafico adesso c'è la ${numero} (versione ${c.tv_version} su TradingView${altroScript ? `, dallo script «${c.script_name}»` : ''}) al posto della versione ${v.tv_version}`
     + (c.proprieta_default ? '. Quella di prima era in errore: le Proprietà (capitale, commissioni, size) sono quelle scritte nel codice, controllale' : '')
     + (c.input_diversi?.length ? `. Attenzione, questi input hanno valori diversi da quelli del codice: ${c.input_diversi.join(', ')}` : ''));
   return {
     entity_id: c.entity_id,
-    caricata: { version_number: numero, tv_version: c.tv_version, tv_version_prima: v.tv_version, entity_id: c.entity_id, ...(c.proprieta_default && { proprieta_default: true }), ...(c.input_diversi?.length && { input_diversi: c.input_diversi }) },
+    caricata: { version_number: numero, tv_version: c.tv_version, tv_version_prima: v.tv_version, entity_id: c.entity_id, ...(altroScript && { script_id: c.script_id }), ...(c.proprieta_default && { proprieta_default: true }), ...(c.input_diversi?.length && { input_diversi: c.input_diversi }) },
   };
 }

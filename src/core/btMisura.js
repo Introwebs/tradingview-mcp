@@ -227,6 +227,15 @@ async function esegui({ campaign_id, command_id = null }, deps, fine) {
   if (trovata.error && !inErrore && !manca) throw new Fermo(trovata.error.kind, trovata.error.detail);
 
   const richiestaCorrente = () => riferimentoRichiesta({ readDeepState, sleep, now, timeoutMs: ATTESA_MS });
+  const leggiProprieta = async (id, elencoInput) => {
+    const { properties } = buildInputsPayload(elencoInput, await readInputValues(id));
+    return Object.fromEntries(Object.entries(properties).filter(([, x]) => x !== null && x !== undefined));
+  };
+  // Se ci si ferma prima della fine, la ripresa trova la versione gia' caricata: deve poter dire lo stesso
+  // che le Proprieta' sono quelle del codice. Il segno porta i valori: cambiati a mano, non vale piu'.
+  const segnaProprieta = async (c) => {
+    if (c?.proprieta_default) await segnoProprieta.metti(c.entity_id, JSON.stringify(await leggiProprieta(c.entity_id, await readInputsInfo(c.entity_id))));
+  };
   let v;
   if (manca) {
     // Prima del pannello: senza una strategia il tester puo' non aprirsi.
@@ -237,6 +246,7 @@ async function esegui({ campaign_id, command_id = null }, deps, fine) {
     if (c.definitivo) throw new Fermo(c.definitivo, `La strategia non è sul grafico e aggiungerla non è riuscito: ${c.motivo}. ${c.rimedio}`);
     if (!c.ok && !c.assente) throw new Fermo(c.guasto ?? 'version_not_loaded', `La strategia non è sul grafico e aggiungerla non è riuscito: ${c.motivo}. ${seSiRipete(aMano)}`);
     if (!c.ok) throw new Fermo('strategy_not_on_chart', `La strategia non è sul grafico e non sono riuscito ad aggiungerla: ${c.motivo}. ${aMano}`);
+    await segnaProprieta(c);
     // Senza riferimento non c'e' niente da superare, e su un grafico vuoto non c'erano numeri di prima.
     if (riferimento === null) await segnoReport.togli(c.entity_id);
     v = { entity_id: c.entity_id, caricata: c };
@@ -254,16 +264,10 @@ async function esegui({ campaign_id, command_id = null }, deps, fine) {
       { api, nota, verificaVersione, caricaVersione },
     );
     if (v.errore) throw new Fermo(v.guasto ?? 'version_mismatch', v.errore);
+    await segnaProprieta(v.caricata);
     if (inErrore && !v.caricata) throw new Fermo(inErrore.kind, inErrore.detail);
   }
   const { entity_id } = v;
-  const leggiProprieta = async (elencoInput) => {
-    const { properties } = buildInputsPayload(elencoInput, await readInputValues(entity_id));
-    return Object.fromEntries(Object.entries(properties).filter(([, x]) => x !== null && x !== undefined));
-  };
-  // Se ci si ferma prima della fine, la ripresa trova la versione gia' caricata: deve poter dire lo stesso
-  // che le Proprieta' sono quelle del codice. Il segno porta i valori: cambiati a mano, non vale piu'.
-  if (v.caricata?.proprieta_default) await segnoProprieta.metti(entity_id, JSON.stringify(await leggiProprieta(await readInputsInfo(entity_id))));
   if (v.caricata) {
     const altre = (await strategie()).filter((s) => s.id !== entity_id);
     if (altre.length) throw troppe(altre);
@@ -365,7 +369,7 @@ async function esegui({ campaign_id, command_id = null }, deps, fine) {
 
   // ── 5. Le Proprieta' che ci sono, come condizioni della misura ──
   await nota('Leggo le Proprietà della strategia');
-  const lette = await leggiProprieta(info);
+  const lette = await leggiProprieta(entity_id, info);
   const proprietaDefault = v.caricata?.proprieta_default || await segnoProprieta.leggi(entity_id) === JSON.stringify(lette);
   if (!Object.keys(lette).length) throw new Fermo('strategy_properties_unreadable', 'Non riesco a leggere le Proprietà della strategia (capitale, commissioni, size). Togli la strategia dal grafico e rimettila');
   const registrate = await api.sendMeasurement(campaign_id, lette);

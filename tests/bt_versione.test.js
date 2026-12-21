@@ -18,7 +18,7 @@ const V17 = '//@version=6\nstrategy("S")\nx = input.bool(true, "Breakeven")\nplo
 function pagina({
   salvate = { '1.0': 'vecchio', '2.0': V16, '3.0': V17 }, inserisci = 'giusta', facade = 'ok', caricamenti = 2, listaOk = true,
   suGrafico = [{ id: 'old', script_id: ID, ver: '3.0' }], togliVecchio = true, dopoAttese = 0, stato = null,
-  mutoPer = Infinity, altroCodice = null, aMano = null, statoVecchio = null, valoriVecchio = null, proprietaNuovo = 'pyramiding', dopoTolto = null, defval = null, nomeScript = 'S',
+  mutoPer = Infinity, altroCodice = null, durante = null, attesaBreve = false, aMano = null, statoVecchio = null, valoriVecchio = null, proprietaNuovo = 'pyramiding', dopoTolto = null, defval = null, nomeScript = 'S',
 } = {}) {
   const visto = { get: [], inserite: [], tolti: [] };
   const crea = ({ id, script_id, ver, nome = 'S', strategia = true }) => {
@@ -87,12 +87,16 @@ function pagina({
     if (url.includes('/list/')) return { ok: true, status: 200, json: async () => [{ scriptIdPart: 'USER;altro', scriptName: 'Altro', version: '1.0' }, { scriptIdPart: ID, scriptName: nomeScript, version: `${Object.keys(salvate).length}.0` }] };
     const [, id, v] = /\/get\/([^/]+)\/([^/]+)$/.exec(url);
     visto.get.push(v);
+    // Cio' che una persona fa al grafico mentre la ricerca legge gli script.
+    if (durante === 'tolta') studi = studi.filter((s) => s.id() !== 'old');
+    if (durante === 'copia' && !studi.some((s) => s.id() === 'copia')) studi.push(crea({ id: 'copia', script_id: ID, ver: '3.0' }));
+    if (facade === 'appesa') return new Promise(() => {});
     if (altroCodice && decodeURIComponent(id) === 'USER;altro') return { ok: true, status: 200, json: async () => ({ source: altroCodice }) };
     if (decodeURIComponent(id) !== ID || !(v in salvate)) return { ok: false, status: 404, json: async () => ({}) };
     return { ok: true, status: 200, json: async () => ({ source: salvate[v] }) };
   };
   const window = { TradingViewApi: { _activeChartWidgetWV: { value: () => chart } } };
-  const ctx = vm.createContext({ window, fetch, setTimeout, clearTimeout, encodeURIComponent });
+  const ctx = vm.createContext({ window, fetch, setTimeout: attesaBreve ? (f, ms) => setTimeout(f, ms / 1000) : setTimeout, clearTimeout, encodeURIComponent });
   return {
     visto, chart, studi: () => studi.map((s) => [s.id(), s.metaInfo().pine?.version]),
     evaluate: async (expr) => { const r = await vm.runInContext(expr, ctx); return r === undefined ? undefined : JSON.parse(JSON.stringify(r)); },
@@ -151,7 +155,7 @@ test('codice non leggibile da una delle due parti → ok:null col motivo, mai un
 test('caricaVersione trova la versione col codice uguale, la mette e toglie la vecchia', async () => {
   const p = pagina();
   const r = await caricaVersione(CARICA, deps(p));
-  assert.deepEqual(r, { ok: true, entity_id: 'new1', script_id: ID, tv_version: '2.0', version_number: '1.6.0' });
+  assert.deepEqual(r, { ok: true, entity_id: 'new1', script_id: ID, script_name: 'S', tv_version: '2.0', version_number: '1.6.0' });
   assert.deepEqual(p.visto.get, ['3.0', '2.0'], 'dalla piu nuova, e si ferma alla prima uguale');
   assert.deepEqual(p.visto.inserite, [{ type: 'pine', pineId: ID, pineVersion: '2.0' }]);
   assert.deepEqual(p.studi(), [['new1', '2.0']]);
@@ -313,8 +317,16 @@ test('una Proprieta non letta o che la versione nuova non ha → non si carica, 
   }
 });
 
-test('strategia vecchia in errore o senza valori → le Proprieta non passano, anche se si leggono, e si dice', async () => {
-  for (const opz of [{ statoVecchio: "Can't parse pine" }, { valoriVecchio: [] }]) {
+test('valori delle Proprieta\' che non si leggono, con lo studio sano o sparito → ci si ferma, niente Proprieta\' del codice', async () => {
+  const p = pagina({ valoriVecchio: [] });
+  const r = await caricaVersione(CON_PROPRIETA, deps(p));
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /non riesco a leggere le Proprietà/);
+  assert.deepEqual([p.visto.inserite.length, p.studi()], [0, [['old', '3.0']]]);
+});
+
+test('strategia vecchia in errore → le Proprieta non passano, anche se si leggono, e si dice', async () => {
+  for (const opz of [{ statoVecchio: "Can't parse pine" }, { statoVecchio: "Can't parse pine", valoriVecchio: [] }]) {
     const p = pagina(opz);
     const d = { ...deps(p), setInputs: async () => { throw new Error('non si scrive niente'); } };
     const r = await caricaVersione(CON_PROPRIETA, d);
@@ -586,4 +598,34 @@ test('codice della piattaforma: vuoto o non visibile e\' definitivo, una rete ch
   } });
   assert.equal(await con((id) => via(null).versionCode(id)), 'platform_unreachable');
   assert.equal(await con((id) => via(404).versionCode(id)), 'version_code_unavailable');
+});
+
+test('il grafico cambia durante la ricerca: strategia tolta → ci si ferma; copia aggiunta da una persona → resta', async () => {
+  const tolta = pagina({ durante: 'tolta' });
+  const r = await caricaVersione(CON_PROPRIETA, deps(tolta));
+  assert.deepEqual([r.ok, tolta.visto.inserite.length], [false, 0]);
+  assert.match(r.motivo, /non è più sul grafico/);
+  const copia = pagina({ durante: 'copia', inserisci: 'null' });
+  assert.equal((await caricaVersione(CARICA, deps(copia))).ok, false);
+  assert.deepEqual(copia.studi(), [['old', '3.0'], ['copia', '3.0']]);
+});
+
+test('presa da un altro script salvato: la nota lo nomina e la risposta porta il suo id', async () => {
+  const note = [];
+  const p = pagina({ salvate: { '1.0': 'vecchio', '2.0': V17 }, altroCodice: V16 });
+  const porta = (q) => portaVersione({ entity_id: 'old', versione: { id: 16, version_number: '1.6.0' }, soggetto: 'La misura è', mantieni_proprieta: true }, {
+    nota: async (m) => { note.push(m); }, verificaVersione: async () => ({ ok: false, script_id: ID, tv_version: '3.0' }), caricaVersione: (a) => caricaVersione(a, deps(q)),
+  });
+  const r = await porta(p);
+  assert.equal(r.caricata.script_id, 'USER;altro');
+  assert.match(note.at(-1), /dallo script «Altro»/);
+  const stesso = await porta(pagina());
+  assert.equal('script_id' in stesso.caricata, false);
+  assert.doesNotMatch(note.at(-1), /dallo script/);
+});
+
+test('un codice che non risponde mai conta come non letto', { timeout: 5000 }, async () => {
+  const r = await caricaVersione(CARICA, deps(pagina({ facade: 'appesa', attesaBreve: true })));
+  assert.deepEqual([r.ok, r.assente], [false, undefined]);
+  assert.match(r.motivo, /non si sono potuti leggere/);
 });

@@ -610,6 +610,13 @@ test('Proprieta\' del codice messe da una chiamata fermata prima: la ripresa lo 
     assert.equal(ferma.ok, false);
     return { s, segni };
   };
+  // Fermata ancora prima, mentre si apre il pannello.
+  const presto = scena({ studi: [], carica: true });
+  let segno = null;
+  presto.deps.segnoProprieta = { leggi: async () => undefined, metti: async (id) => { segno = id; }, togli: async () => {} };
+  await presto.via({ preparaTradingView: async () => ({ ok: false, error: { kind: 'panel_not_open', detail: 'x' } }) });
+  assert.equal(segno, 'ent2');
+
   const { s, segni } = await banco();
   const r = await s.via();
   assert.deepEqual([r.ok, r.metrics.proprieta_default, segni.size], [true, true, 0]);
