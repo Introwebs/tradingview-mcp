@@ -184,24 +184,42 @@ async function leggiProprieta(entityId, evaluate) {
 }
 
 /**
+ * Default del codice e valore corrente di ogni input: `{ in_3: { def, val } }`, o null se lo studio non
+ * si legge. Un campo che TradingView non da', o che non e' un valore semplice, manca.
+ */
+export async function leggiDefault(entityId, { evaluate = realEvaluate } = {}) {
+  return await evaluate(`
+    (function() {
+      try {
+        var studio = ${CHART_API}.getStudyById(${safeString(entityId)});
+        var inputs = studio._study.metaInfo().inputs;
+        if (!inputs) return null;
+        var semplice = function(v) { return v !== undefined && v !== null && typeof v !== 'object'; };
+        var out = {};
+        inputs.forEach(function(i) {
+          if (!i || !/^in_\\d+$/.test(i.id)) return;
+          out[i.id] = {};
+          if (semplice(i.defval)) out[i.id].def = i.defval;
+        });
+        try {
+          (studio.getInputValues() || []).forEach(function(v) { if (v && out[v.id] && semplice(v.value)) out[v.id].val = v.value; });
+        } catch (e) {}
+        return out;
+      } catch (e) { return null; }
+    })()
+  `) ?? null;
+}
+
+/**
  * Riporta gli input di logica ai default del codice (`metaInfo().inputs[].defval`): i default salvati
  * dall'utente su TradingView possono essere altri. Si scrive solo un valore dello stesso tipo di quello
  * che c'e'; i colori mai. Torna i nomi di quelli rimasti diversi.
  */
 async function riportaAiDefault(entityId, { evaluate, setInputs, attesa }) {
-  const def = await evaluate(`
-    (function() {
-      try {
-        var out = {};
-        (${CHART_API}.getStudyById(${safeString(entityId)})._study.metaInfo().inputs || []).forEach(function(i) {
-          if (!i || !/^in_\\d+$/.test(i.id) || i.defval === undefined || i.defval === null) return;
-          if (typeof i.defval === 'object' || (typeof i.defval === 'string' && i.defval.length > 500)) return;
-          out[i.id] = i.defval;
-        });
-        return out;
-      } catch (e) { return {}; }
-    })()
-  `) || {};
+  const def = {};
+  for (const [id, x] of Object.entries(await leggiDefault(entityId, { evaluate }) ?? {})) {
+    if (x.def !== undefined && !(typeof x.def === 'string' && x.def.length > 500)) def[id] = x.def;
+  }
   const { logic } = classifyInputs(await readInputsInfo(entityId, { evaluate }));
   const diversi = async () => {
     const valori = await readInputValues(entityId, { evaluate });

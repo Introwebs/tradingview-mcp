@@ -92,7 +92,7 @@ function inputsDaReplicare(bt, info) {
  * le resolution come stringa), ma `""` NON e' `0` e `true` NON e' `1` — `Number('')` e
  * `Number(true)` mentirebbero, e un input vuoto passerebbe per applicato.
  */
-function stessoValore(expected, got) {
+export function stessoValore(expected, got) {
   if (expected == null || got == null) return expected == got;
   if (got === expected) return true;
   if (typeof expected === 'boolean' || typeof got === 'boolean') return false;

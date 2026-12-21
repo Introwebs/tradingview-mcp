@@ -13,11 +13,14 @@ const AMBIENTE = new Set([
   'timeframe_not_applied', 'report_not_synced', 'stale_metrics', 'deep_backtest_error',
 ]);
 
+// Ambiente anche questi, ma non sono mai il motivo di una run: capitano prima che parta, e resta in coda.
+const IRRAGGIUNGIBILE = new Set(['tradingview_unreachable', 'platform_unreachable']);
+
 const CONFIGURAZIONE = /^(unknown_input|version_mismatch|inputs_not_applied|readback_mismatch|study_runtime_error|commission_\w+|strategy_\w+)$/;
 
 /** @returns {'ambiente'|'configurazione'|'esito'} */
 export function classeErrore(kind) {
-  if (AMBIENTE.has(kind)) return 'ambiente';
+  if (AMBIENTE.has(kind) || IRRAGGIUNGIBILE.has(kind)) return 'ambiente';
   return CONFIGURAZIONE.test(String(kind)) ? 'configurazione' : 'esito';
 }
 

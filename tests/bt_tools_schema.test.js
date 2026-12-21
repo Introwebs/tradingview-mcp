@@ -141,6 +141,13 @@ test('bt_diagnose: due id obbligatori, e la descrizione dice sola lettura e una 
   assert.match(desc, /una (sola )?(volta|chiamata)/i);
 });
 
+test('bt_measure: basta la campagna, il comando e facoltativo', () => {
+  const s = schemi().bt_measure;
+  assert.equal(s.safeParse({ campaign_id: 3 }).success, true);
+  assert.equal(s.safeParse({ campaign_id: 3, command_id: 9 }).success, true);
+  assert.equal(s.safeParse({ command_id: 9 }).success, false);
+});
+
 test('bt_check_version: serve la versione, la strategia e facoltativa, e la descrizione dice sola lettura', () => {
   const s = schemi().bt_check_version;
   assert.equal(s.safeParse({ version_id: 16 }).success, true);

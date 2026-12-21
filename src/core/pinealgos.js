@@ -148,6 +148,14 @@ export function makeApi({
       const out = await req('GET', `/api/v1/campaigns/${campaignId}?with=map`);
       return out?.data ?? null;
     },
+    /** Le Proprieta' lette sul grafico, per una sola misura. Un rifiuto del server (4xx) torna come `{ ok:false, ... }`. */
+    sendMeasurement(campaignId, properties) {
+      return reqConEsito('POST', `/api/v1/campaigns/${campaignId}/measurement`, { properties });
+    },
+    async getProject(projectId) {
+      const out = await req('GET', `/api/v1/projects/${projectId}`);
+      return out?.data ?? null;
+    },
     /** Apre una fase. Un rifiuto del server (4xx) torna come `{ ok:false, ... }`, non lancia. */
     openPhase(campaignId, body) {
       return reqConEsito('POST', `/api/v1/campaigns/${campaignId}/phases`, body);
