@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { grindSession } from '../src/core/backtest.js';
+import { classeErrore, tettoTentativi } from '../src/core/btErrori.js';
 
 function makeDeps({ runs, metricsSeq, metricheFerme = false }) {
   const queue = [...runs];
@@ -1822,4 +1823,87 @@ test('preparazione con una nota: arriva ad api.progress', async () => {
   deps.preparaTradingView = async () => ({ ok: true, nota: 'NOTA-DI-PREPARAZIONE' });
   await grindSession({ session_id: 7, entity_id: 'ent1', command_id: 5, period_start: '2023-01-01', period_end: '2025-01-01', recalc_timeout_ms: 50, recalc_stable_checks: 1 }, deps);
   assert.ok(seen.progress.includes('NOTA-DI-PREPARAZIONE'));
+});
+
+// ── Un guasto di TradingView non consuma la run ────────────────────────────────────────────────
+
+test('classeErrore: ambiente, configurazione o esito; il tetto dei tentativi per codice', () => {
+  for (const k of ['period_not_applied', 'panel_not_open', 'window_hidden', 'symbol_not_applied', 'timeframe_not_applied', 'report_not_synced', 'stale_metrics', 'deep_backtest_error']) {
+    assert.equal(classeErrore(k), 'ambiente', k);
+    assert.equal(tettoTentativi(k), ['report_not_synced', 'deep_backtest_error'].includes(k) ? 1 : 3, k);
+  }
+  for (const k of ['unknown_input', 'version_mismatch', 'inputs_not_applied', 'readback_mismatch', 'commission_ids_not_found', 'commission_rate_mismatch', 'strategy_not_on_chart', 'study_runtime_error']) {
+    assert.equal(classeErrore(k), 'configurazione', k);
+  }
+  for (const k of ['zero_trades', 'runtime_error', 'control_run_mismatch', undefined]) assert.equal(classeErrore(k), 'esito', String(k));
+});
+
+/** Una run che TradingView non riesce a mettere sul periodo, e una seconda che non deve partire. */
+function guastoPeriodo(extra = {}) {
+  const banco = makeDeps({
+    runs: [1, 2].map((id) => ({ id, label: `Run ${id}`, symbol: 'EURUSD', timeframe: '15', period_start: '2026-08-04', period_end: '2026-08-11', input_set: {}, ...extra })),
+    metricsSeq: [M()],
+  });
+  const visto = { failed: [], reclaimed: [] };
+  banco.deps.setCustomPeriod = async () => ({ applied: false, label: null, from: null, to: null, error: 'dialog non compilabile' });
+  banco.deps.api.markFailed = async (id, motivo) => { visto.failed.push({ id, motivo }); return {}; };
+  banco.deps.api.reclaimRun = async (id, motivo) => { visto.reclaimed.push({ id, motivo }); return {}; };
+  return { ...banco, visto };
+}
+const GRIND = { session_id: 7, entity_id: 'ent1', recalc_timeout_ms: 50, recalc_stable_checks: 1 };
+
+test('period_not_applied sotto il tetto: la run torna in coda col motivo e il grind si ferma', async () => {
+  for (const attempts of [0, 2]) {
+    const { deps, visto } = guastoPeriodo({ attempts });
+    const out = await grindSession(GRIND, deps);
+    assert.deepEqual(visto.failed, [], String(attempts));
+    assert.deepEqual(visto.reclaimed.map((r) => r.id), [1], 'la seconda run non parte');
+    assert.match(visto.reclaimed[0].motivo, /^period_not_applied: .*rimessa in coda/);
+    assert.equal(out.stopped_reason.kind, 'period_not_applied');
+    assert.equal(out.stopped_reason.run_id, 1);
+    assert.equal(out.failed, 0, 'una run rimessa in coda non e\' una fallita');
+    assert.match(out.rows[0].error, /^period_not_applied: .*\(run rimessa in coda\)$/);
+  }
+});
+
+test('period_not_applied al tetto: la run resta failed', async () => {
+  const { deps, visto } = guastoPeriodo({ attempts: 3 });
+  const out = await grindSession(GRIND, deps);
+  assert.deepEqual(visto.reclaimed, []);
+  assert.deepEqual(visto.failed.map((f) => f.id), [1]);
+  assert.match(visto.failed[0].motivo, /^period_not_applied: /);
+  assert.equal(out.stopped_reason.kind, 'period_not_applied');
+});
+
+test('una variante di costo non torna mai in coda: pending bloccherebbe il rilancio', async () => {
+  const { deps, visto } = guastoPeriodo({ attempts: 0, parent_backtest_id: 1056, cost_params: RUN_2.cost_params });
+  deps.api.getBacktest = async () => PADRE;
+  const out = await grindSession(GRIND, deps);
+  assert.deepEqual(visto.reclaimed, []);
+  assert.deepEqual(visto.failed.map((f) => f.id), [1]);
+  assert.equal(out.stopped_reason.kind, 'period_not_applied');
+});
+
+test('rimettere in coda non riesce: resta la diagnosi vera, non un runtime_error', async () => {
+  const { deps, visto } = guastoPeriodo();
+  deps.api.reclaimRun = async () => { throw new Error('rete giu'); };
+  const out = await grindSession(GRIND, deps);
+  assert.equal(out.stopped_reason.kind, 'period_not_applied');
+  assert.deepEqual(visto.failed, []);
+});
+
+test('stale_metrics torna in coda, readback_mismatch no: e\' la configurazione', async () => {
+  const run = { id: 1, symbol: 'EURUSD', timeframe: '5', input_set: { in_0: 7 }, period_start: '2024-08-11', period_end: '2026-08-11' };
+  for (const [atteso, extra] of [['stale_metrics', {}], ['readback_mismatch', { readInputValues: async () => ({ in_0: 1, in_40: 10000 }) }]]) {
+    const { deps } = makeDeps({ runs: [run], metricsSeq: [M()], metricheFerme: true });
+    const chiamate = [];
+    deps.api.markFailed = async () => { chiamate.push('failed'); return {}; };
+    deps.api.reclaimRun = async () => { chiamate.push('coda'); return {}; };
+    deps.reportObsoleto = async () => atteso === 'stale_metrics';
+    deps.attendiReportAggiornato = async () => ({ aggiornato: atteso !== 'stale_metrics', click: 1 });
+    Object.assign(deps, extra);
+    const out = await grindSession(GRIND, deps);
+    assert.equal(out.stopped_reason?.kind, atteso);
+    assert.deepEqual(chiamate, [atteso === 'stale_metrics' ? 'coda' : 'failed']);
+  }
 });

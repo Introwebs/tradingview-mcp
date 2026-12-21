@@ -41,6 +41,7 @@ import {
 import { buildInputsPayload } from './btInputs.js';
 import { resolveCommissionIds, resolveStrategyEntity } from './btCost.js';
 import { toFinalizePayload, fingerprint } from './btMetrics.js';
+import { classeErrore, tettoTentativi } from './btErrori.js';
 import { misuraProva, giornoISO, fpNotoO } from './btProva.js';
 import { risolviMappa, daApplicare } from './btMappa.js';
 import { portaVersione, verificaVersione as realVerificaVersione, caricaVersione as realCaricaVersione } from './btVersione.js';
@@ -290,33 +291,51 @@ export async function grindSession(opts, deps = {}) {
   // configurazione rotta (vedi il ramo zero_trades nel loop).
   let consecutiveZeroTrades = 0;
 
+  // Un guasto di TradingView non consuma la run: torna `pending` col motivo, finche' e' sotto il tetto
+  // del suo codice (btErrori.js). Oltre il tetto, o se la colpa non e' dell'ambiente, resta `failed`.
+  // Le varianti di costo mai: una variante `pending` blocca il rilancio sugli stessi $/lotto.
+  // Torna 'coda', 'fallita', o null se la piattaforma non ha risposto: allora la run resta `running` e
+  // la recupera il prossimo grind. Non lancia: la diagnosi vera e' lo stop di chi chiama.
+  const rimettiOFallisci = async (run, kind, detail) => {
+    const motivo = `${kind}: ${detail}`;
+    const torna = classeErrore(kind) === 'ambiente' && !run.parent_backtest_id
+      && (Number(run.attempts) || 0) < tettoTentativi(kind) && typeof api.reclaimRun === 'function';
+    try {
+      if (torna) await api.reclaimRun(run.id, `${motivo} — rimessa in coda`);
+      else await api.markFailed(run.id, motivo);
+    } catch { return null; }
+    return torna ? 'coda' : 'fallita';
+  };
+  const rigaInCoda = (run, kind, detail) => ({
+    run_id: run.id, label: run.label ?? null, status: 'failed',
+    error: `${`${kind}: ${detail}`.slice(0, 275)} (run rimessa in coda)`,
+  });
+
   // Il report degli input correnti non e' arrivato: TradingView l'ha rifiutato (es. "not_allowed",
   // visto dal vivo il 2026-11-23: da li' in poi ogni richiesta estesa falliva finche' TradingView non
   // e' stato riavviato) oppure la richiesta non e' atterrata in tempo. In nessuno dei due casi c'e'
   // qualcosa da misurare, e qualunque numero resti sul pannello e' di una configurazione precedente.
-  // Il grind si ferma perche' le run successive farebbero lo stesso. La run torna in coda UNA volta
-  // sola: se la causa e' sua (un periodo che TradingView rifiuta per quel mercato, una richiesta piu'
-  // lunga del timeout) rimetterla in coda a ogni giro bloccherebbe la matrice per sempre, quindi al
-  // secondo tentativo resta `failed` col motivo vero.
+  // Il grind si ferma perche' le run successive farebbero lo stesso.
   const fermaReportNonArrivato = async (run, sinc) => {
     const rifiuto = sinc.motivo === 'errore_tradingview';
     const mancante = spiegaReportMancante(sinc.motivo);
     const cosa = rifiuto ? `TradingView ha rifiutato il backtest esteso ("${sinc.errore}")` : mancante.cosa;
-    let inCoda = false;
-    const primoTentativo = (Number(run.attempts) || 0) < 1;
-    const motivoRun = `${rifiuto ? 'deep_backtest_error' : 'report_not_synced'}: ${rifiuto ? sinc.errore : mancante.cosa}`;
-    try {
-      if (primoTentativo && typeof api.reclaimRun === 'function') { await api.reclaimRun(run.id, `${motivoRun} — rimessa in coda`); inCoda = true; }
-      else { await api.markFailed(run.id, motivoRun); failed++; }
-    } catch { /* la diagnosi vera e' lo stop qui sotto, non l'esito di questa chiamata */ }
+    const kind = rifiuto ? 'deep_backtest_error' : 'report_not_synced';
+    const motivo = rifiuto ? sinc.errore : mancante.cosa;
+    const fine = await rimettiOFallisci(run, kind, motivo);
+    if (fine === 'fallita') failed++;
+    const dove = fine === 'coda' ? `La run ${run.id} e' tornata in coda.`
+      : fine === 'fallita' ? `La run ${run.id} e' segnata fallita con questo motivo.`
+        : `La run ${run.id} e' rimasta in corso (la piattaforma non ha risposto): torna in coda al prossimo grind.`;
     stopped_reason = {
-      kind: rifiuto ? 'deep_backtest_error' : 'report_not_synced',
+      kind,
       detail: `${cosa}: non c'e' un report da misurare e nessuna run e' stata registrata con numeri non suoi.`
-        + `${inCoda ? ` La run ${run.id} e' tornata in coda.` : ` La run ${run.id} e' segnata fallita con questo motivo.`}`
+        + ` ${dove}`
         + `${rifiuto ? ` ${rimedioRifiutoTv(sinc.errore)} e rilancia` : ` ${mancante.rimedio}, poi rilancia`}: il grind riparte dalle pending.`,
       run_id: run.id, label: run.label ?? null,
     };
-    rows.push({ run_id: run.id, label: run.label ?? null, status: 'failed', error: `${stopped_reason.kind}: ${rifiuto ? sinc.errore : mancante.cosa}${inCoda ? ' (run rimessa in coda)' : ''}`.slice(0, 300) });
+    rows.push(fine === 'coda' ? rigaInCoda(run, kind, motivo)
+      : { run_id: run.id, label: run.label ?? null, status: 'failed', error: `${kind}: ${motivo}`.slice(0, 300) });
     await api.progress(command_id, `⛔ run ${run.id}: ${cosa} — mi fermo`);
   };
 
@@ -419,7 +438,7 @@ export async function grindSession(opts, deps = {}) {
       switch (prova.uscita) {
         case 'contesto': {
           const a = prova.problema;
-          await api.markFailed(run.id, `${a.kind}: ${a.detail}`);
+          if (await rimettiOFallisci(run, a.kind, a.detail) === 'coda') rows.push(rigaInCoda(run, a.kind, a.detail));
           stopped_reason = { ...a, run_id: run.id, label: run.label ?? null };
           await api.progress(command_id, `⛔ run ${run.id}: ${a.kind} — mi fermo`);
           break ciclo;
@@ -488,10 +507,11 @@ export async function grindSession(opts, deps = {}) {
         }
         case 'anomalia': {
           consecutiveZeroTrades = 0;
-          // Circuit breaker: NON si ritenta e NON si va avanti a variare a caso. La run resta
-          // failed col motivo reale e il controllo torna al modello, che scala all'utente.
+          // Circuit breaker: NON si ritenta qui e NON si va avanti a variare a caso. La run resta
+          // failed col motivo reale, o torna in coda se il guasto e' di TradingView, e il controllo
+          // torna al modello, che scala all'utente.
           const { anomaly } = prova;
-          await api.markFailed(run.id, `${anomaly.kind}: ${anomaly.detail}`);
+          if (await rimettiOFallisci(run, anomaly.kind, anomaly.detail) === 'coda') rows.push(rigaInCoda(run, anomaly.kind, anomaly.detail));
           stopped_reason = { ...anomaly, run_id: run.id, label: run.label ?? null };
           await api.progress(command_id, `⛔ run ${run.id}: ${anomaly.kind} — mi fermo`);
           break ciclo;

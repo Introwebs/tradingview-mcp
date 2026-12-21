@@ -214,6 +214,18 @@ test('stesso rifiuto al secondo tentativo della run: resta failed, non blocca la
   assert.equal(out.failed, 1, 'la run fallita si conta');
 });
 
+test('rifiuto su una variante di costo: fallita subito, mai rimessa in coda', async () => {
+  const tv = creaTesterFinto({ periodo: P1, inputs: BASE, durataMs: 3000 });
+  const { deps, failed, reclaimed } = depsEsteso({ tv, runs: [run(1, 1, P4, { parent_backtest_id: 9 })] });
+  tv.rifiuta('not_allowed');
+
+  const out = await grindSession({ session_id: 36, entity_id: 'ent1' }, deps);
+
+  assert.equal(out.stopped_reason?.kind, 'deep_backtest_error');
+  assert.equal(reclaimed.length, 0);
+  assert.deepEqual(failed, [{ id: 1, motivo: 'deep_backtest_error: not_allowed' }]);
+});
+
 test('rifiuto gia\' sul cambio di periodo: si ferma prima di toccare gli input', async () => {
   const tv = creaTesterFinto({ periodo: P1, inputs: BASE, durataMs: 3000 });
   const { deps, finalized, reclaimed } = depsEsteso({ tv, runs: [run(1, 1, P4)] });
