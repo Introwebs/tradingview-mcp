@@ -236,7 +236,7 @@ test('portaVersione: uguale → niente; non verificabile → avviso; caricata �
   assert.deepEqual(ok.r, { entity_id: 'new1', caricata: { version_number: '1.6.0', tv_version: '2.0', tv_version_prima: '3.0', entity_id: 'new1' } });
   assert.match(ok.note.at(-1), /adesso c'è la 1\.6\.0/);
 
-  const no = await prova({ ok: false, script_id: ID, tv_version: '3.0' }, { ok: false, motivo: 'nessuna versione ha quel codice' });
+  const no = await prova({ ok: false, script_id: ID, tv_version: '3.0' }, { ok: false, motivo: 'nessuna versione ha quel codice', assente: true });
   assert.match(no.r.errore, /^Il backtest è della 1\.6\.0, sul grafico c'è un altro codice\..*nessuna versione ha quel codice.*Cosa fare/);
 });
 
@@ -369,7 +369,7 @@ test('codice atteso: di un errore della piattaforma resta lo stato HTTP, non il 
 
 test('rimedio a mano: in uno script nuovo, mai in quello della strategia', async () => {
   const r = await portaVersione({ entity_id: 'old', versione: { id: 16, version_number: '1.6.0' }, soggetto: 'Il backtest è' }, {
-    verificaVersione: async () => ({ ok: false, script_id: ID, tv_version: '3.0' }), caricaVersione: async () => ({ ok: false, motivo: 'x' }),
+    verificaVersione: async () => ({ ok: false, script_id: ID, tv_version: '3.0' }), caricaVersione: async () => ({ ok: false, motivo: 'x', assente: true }),
   });
   assert.match(r.errore, /script nuovo.*sovrascri.*nome.*togli/);
 });
@@ -500,4 +500,33 @@ test('inserimento che non risponde mai: lo studio aggiunto a meta\' si toglie, g
     assert.match(r.motivo, /nessuna risposta in tempo/);
     assert.deepEqual(p.chart.getAllStudies().map((s) => s.id), suGrafico.map((s) => s.id));
   }
+});
+
+test('la giusta non si carica: solo un codice che manca o e\' davvero un altro e\' una versione sbagliata', async () => {
+  const VERSIONE = { entity_id: 'old', versione: { id: 16, version_number: '1.6.0' }, soggetto: 'La misura è', mantieni_proprieta: true };
+  const prova = async (opz, { code = V16, d = {}, evaluate = null } = {}) => {
+    const p = pagina(opz);
+    const vero = p.evaluate;
+    if (evaluate) p.evaluate = (e, o) => evaluate(e, o, vero);
+    const base = { ...deps(p, code), ...d };
+    const r = await portaVersione(VERSIONE, {
+      verificaVersione: async () => ({ ok: false, script_id: ID, tv_version: '3.0' }),
+      caricaVersione: (a) => caricaVersione(a, base),
+    });
+    assert.ok(r.errore);
+    assert.deepEqual(p.studi(), [['old', '3.0']], 'il grafico resta com\'era');
+    return [r.guasto, /script nuovo/.test(r.errore)];
+  };
+  const TV = ['tradingview_unreachable', false];
+  const SBAGLIATA = [undefined, true];
+  assert.deepEqual(await prova({ inserisci: 'tardi' }, { d: { timeoutMs: 5 } }), TV, 'nessuna risposta');
+  await new Promise((s) => setTimeout(s, 80));
+  assert.deepEqual(await prova({ facade: 'giu' }), TV, 'elenco non letto');
+  assert.deepEqual(await prova({}, { code: 'altro', evaluate: (e, o, vero) => (e.includes('/get/') ? { motivo: 'HTTP 503' } : vero(e, o)) }), TV, 'sorgenti non letti');
+  assert.deepEqual(await prova({}, { d: { api: { versionCode: async () => { throw new Error('GET /x → HTTP 503: corpo'); } } } }), ['platform_unreachable', false]);
+  assert.deepEqual(await prova({ caricamenti: Infinity }), TV, 'non finisce di caricarsi');
+  assert.deepEqual(await prova({}, { code: 'altro' }), SBAGLIATA, 'codice non salvato');
+  assert.deepEqual(await prova({ inserisci: 'altra' }), SBAGLIATA, 'caricata un\'altra');
+  assert.deepEqual(await prova({ proprietaNuovo: 'Margin Long' }), SBAGLIATA, 'Proprieta\' che la versione non ha');
+  assert.deepEqual(await prova({ stato: 'Division by zero' }), SBAGLIATA, 'versione in errore');
 });

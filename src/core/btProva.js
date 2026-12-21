@@ -146,12 +146,12 @@ export function stessoSymbol(a, b) {
  * lato senza borsa e lo stesso ticker. Due borse DICHIARATE diverse sono due feed diversi: piu'
  * stretto di `stessoSymbol`, che le considera uguali.
  *
- * `EUREX_DLY` e' EUREX per chi non ha i dati in tempo reale: TradingView ci porta il grafico da sola
+ * `EUREX_DLY` e `CME_MINI_DL` sono EUREX e CME_MINI per chi non ha i dati in tempo reale: TradingView ci porta il grafico da sola
  * (visto dal vivo il 21/12/2026).
  */
 export function stessoMercato(a, b) {
   if (!a || !b) return false;
-  const pulito = (s) => String(s).trim().toUpperCase().replace(/^([^:]+)_DLY:/, '$1:');
+  const pulito = (s) => String(s).trim().toUpperCase().replace(/^([^:]+)_DLY?:/, '$1:');
   const A = pulito(a);
   const B = pulito(b);
   if (A === B) return true;

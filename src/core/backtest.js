@@ -266,7 +266,7 @@ export async function grindSession(opts, deps = {}) {
       },
       { api, nota: (m) => api.progress(command_id, m), verificaVersione, caricaVersione },
     );
-    if (v.errore) return causaVera({ kind: 'version_mismatch', detail: v.errore }, guastoPagina);
+    if (v.errore) return causaVera({ kind: v.guasto ?? 'version_mismatch', detail: v.errore }, guastoPagina);
     versioneVista = versione.id;
     if (v.avviso) sullaVersione = { ...sullaVersione, version_warning: v.avviso };
     if (!v.caricata) return null;

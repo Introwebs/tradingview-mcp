@@ -1750,7 +1750,7 @@ test('versione che non si riesce a mettere: stop senza segnare la run ne in cors
   const { deps } = makeDeps({ runs: [runMisura()], metricsSeq: sequenza });
   const passi = traccia(deps);
   deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
-  deps.caricaVersione = async () => ({ ok: false, motivo: 'nessuna versione ha quel codice' });
+  deps.caricaVersione = async () => ({ ok: false, motivo: 'nessuna versione ha quel codice', assente: true });
   const out = await grindSession(OPZ, deps);
   assert.deepEqual(passi, []);
   assert.deepEqual([out.stopped_reason.kind, out.stopped_reason.run_id, out.executed, out.failed, out.rows.length], ['version_mismatch', 1, 0, 0, 0]);
@@ -1846,7 +1846,7 @@ test('strategia in errore e versione giusta che non si riesce a mettere → vers
   const passi = traccia(deps);
   deps.readStudyStatus = async () => ({ ok: false, type: 3, error: 'rotta' });
   deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
-  deps.caricaVersione = async () => ({ ok: false, motivo: 'nessuna versione ha quel codice' });
+  deps.caricaVersione = async () => ({ ok: false, motivo: 'nessuna versione ha quel codice', assente: true });
   const out = await grindSession(OPZ, deps);
   assert.deepEqual([out.stopped_reason.kind, out.stopped_reason.run_id, passi], ['version_mismatch', 1, []]);
 });
@@ -2172,6 +2172,7 @@ test('stessoMercato: _DLY non conta, da nessuna parte; un\'altra borsa si', () =
   for (const [a, b, atteso] of [
     ['EUREX:FDXS1!', 'EUREX_DLY:FDXS1!', true], ['eurex_dly:FDXS1!', 'EUREX:FDXS1!', true], ['EUREX_DLY:FDXS1!', 'FDXS1!', true],
     ['EUREX_DLY:FDXS1!', 'EUREX_DLY:FDXS1!', true], ['FX:EURUSD', 'OANDA:EURUSD', false], ['FX_DLY:EURUSD', 'OANDA:EURUSD', false],
+    ['CME_MINI_DL:ES1!', 'CME_MINI:ES1!', true], ['CME_MINI_DL:ES1!', 'CME_MINI_DLY:ES1!', true], ['CME_MINI_DL:ES1!', 'CBOT_MINI:ES1!', false],
     ['EUREX_DLY:FDXS1!', 'EUREX:FDXM1!', false], ['X:A_DLY', 'X:A', false],
   ]) assert.equal(stessoMercato(a, b), atteso, `${a} ${b}`);
 });
@@ -2244,4 +2245,18 @@ test('sessione presa da un altro dispositivo: la versione che non si carica dice
   const out = await grindSession(GRIND, deps);
   assert.deepEqual([v.status, out.stopped_reason.kind], ['pending', 'session_disconnected']);
   assert.doesNotMatch(out.stopped_reason.detail, /script nuovo/);
+});
+
+test('versione che non si carica per un guasto di passaggio: la run resta in coda, il fermo e\' di ambiente', async () => {
+  for (const [esito, kind] of [[{ motivo: 'nessuna risposta in tempo' }, 'tradingview_unreachable'], [{ motivo: 'HTTP 503', guasto: 'platform_unreachable' }, 'platform_unreachable'], [{ motivo: 'nessuna', assente: true }, 'version_mismatch']]) {
+    const { deps, v } = bancoCaduta();
+    const { nextRun } = deps.api;
+    deps.api.nextRun = async () => { const x = await nextRun(); return x && { ...x, expected_version: { id: 16, version_number: '1.6.0', load: true } }; };
+    deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+    deps.caricaVersione = async () => ({ ok: false, ...esito });
+    const out = await grindSession(GRIND, deps);
+    assert.deepEqual([v.status, out.failed, out.stopped_reason.kind], ['pending', 0, kind]);
+    assert.equal(/script nuovo/.test(out.stopped_reason.detail), kind === 'version_mismatch');
+    assert.ok(out.stopped_reason.detail.includes(esito.motivo));
+  }
 });

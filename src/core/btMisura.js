@@ -246,7 +246,7 @@ async function esegui({ campaign_id, command_id = null }, deps) {
       { entity_id: trovata.entity_id, versione, soggetto: 'La misura è', mantieni_proprieta: true, riferimento: await richiestaCorrente() },
       { api, nota, verificaVersione, caricaVersione },
     );
-    if (v.errore) throw new Fermo('version_mismatch', v.errore);
+    if (v.errore) throw new Fermo(v.guasto ?? 'version_mismatch', v.errore);
     if (inErrore && !v.caricata) throw new Fermo(inErrore.kind, inErrore.detail);
   }
   const { entity_id } = v;
@@ -371,7 +371,7 @@ async function esegui({ campaign_id, command_id = null }, deps) {
           // La nota (editor lasciato aperto) e' gia' stata scritta.
           preparaTradingView: async () => { const r = await preparaTradingView(); return r.ok ? { ok: true } : r; },
           // Default e Proprieta' appena scritti sono di QUESTO studio: qui la versione non si cambia piu'.
-          caricaVersione: async () => ({ ok: false, motivo: 'la versione sul grafico è cambiata durante la misura' }),
+          caricaVersione: async () => ({ ok: false, definitivo: true, motivo: 'la versione sul grafico è cambiata durante la misura' }),
         },
       );
       const riga = grind.rows?.find((r) => r.status !== 'done');

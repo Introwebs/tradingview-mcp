@@ -65,7 +65,7 @@ function scena({
     verificaVersione: async () => { log.push('versione'); return { script_id: 'USER;a', tv_version: '3.0', ...(p.entity === 'ent2' ? { ok: true } : versione) }; },
     caricaVersione: async (a) => {
       log.push('carica');
-      if (!carica) return { ok: false, motivo: 'non è fra quelle salvate', ...(!a.entity_id && { assente: true }) };
+      if (!carica) return { ok: false, motivo: 'non è fra quelle salvate', assente: true };
       p.entity = 'ent2'; p.studiAdesso = [{ id: 'ent2', name: 'S' }]; p.carico = a; segni.set('ent2', a.riferimento ?? null); tv.cambiaVersione(1, 0);
       return { ok: true, entity_id: 'ent2', tv_version: '2.0', ...(!a.entity_id && { proprieta_default: true }) };
     },
@@ -556,4 +556,17 @@ test('account in uso altrove: si ferma prima di aggiungere o preparare qualcosa,
   assert.deepEqual([q.classe, q.error.split(':')[0]], ['ambiente', 'session_disconnected']);
   assert.doesNotMatch(q.error, /script nuovo/);
   intoccata(m);
+});
+
+test('altra versione sul grafico e guasto di passaggio nel caricare la giusta: ambiente, si riprende', async () => {
+  for (const [esito, codice] of [[{ motivo: 'nessuna risposta in tempo' }, 'tradingview_unreachable'], [{ motivo: 'HTTP 503', guasto: 'platform_unreachable' }, 'platform_unreachable']]) {
+    const s = scena({ versione: { ok: false } });
+    const r = await s.via({ caricaVersione: async () => ({ ok: false, ...esito }) });
+    assert.deepEqual([r.classe, r.error.split(':')[0]], ['ambiente', codice]);
+    assert.ok(r.error.includes(esito.motivo));
+    assert.match(r.error, /riprendi la campagna/);
+    assert.doesNotMatch(r.error, /script nuovo/);
+    assert.deepEqual(scritti(s.log), []);
+    intoccata(s);
+  }
 });

@@ -529,7 +529,7 @@ test('versione diversa che non si riesce a mettere → version_mismatch, e il gr
   let visibilita = 0;
   deps.ensureVisibleFor = async () => { visibilita += 1; return { found: true, visible: true }; };
   deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
-  deps.caricaVersione = async () => ({ ok: false, motivo: 'nessuna versione salvata ha quel codice' });
+  deps.caricaVersione = async () => ({ ok: false, motivo: 'nessuna versione salvata ha quel codice', assente: true });
   const out = await applyBacktest({ backtest_id: 1056 }, deps);
   assert.equal(out.error.kind, 'version_mismatch');
   assert.match(out.error.detail, /Il backtest è della 1\.6\.0, sul grafico c'è un altro codice/);
@@ -675,4 +675,13 @@ test('account in uso altrove: nessun carico e nessun input, col motivo vero', as
   deps.guastoPagina = async () => errore;
   const q = await applyBacktest({ backtest_id: BT.id }, deps);
   assert.equal(q.stopped_reason?.kind ?? q.kind ?? q.error?.kind, 'session_disconnected');
+});
+
+test('versione che non si carica per un guasto di passaggio: non e\' una versione diversa', async () => {
+  const { deps } = makeDeps({ bt: { ...BT, project_version: { id: 16, version_number: '1.6.0' } } });
+  deps.preparaTradingView = async () => ({ ok: true });
+  deps.verificaVersione = async () => ({ ok: false, script_id: 'USER;a', tv_version: '3.0' });
+  deps.caricaVersione = async () => ({ ok: false, motivo: 'nessuna risposta in tempo' });
+  const r = await applyBacktest({ backtest_id: BT.id }, deps);
+  assert.equal(r.stopped_reason?.kind ?? r.kind ?? r.error?.kind, 'tradingview_unreachable');
 });

@@ -291,10 +291,14 @@ export async function controllaVersione({ entity_id = null, version_id }, deps =
 
 // ── Caricamento ──────────────────────────────────────────────────────────────────────────────────
 
-/** La versione salvata col codice dato, dalla piu' nuova: `{ versione }` o `{ motivo }`. */
+const ELENCO_NON_LETTO = 'l\'elenco degli script salvati su TradingView non si legge';
+
+/** La versione salvata col codice dato, dalla piu' nuova: `{ versione }` o `{ motivo, assente? }` (vedi `cercaScript`). */
 async function cercaVersione(scriptId, code, evaluate) {
-  const ultima = (await scriptSalvati(evaluate))?.find((s) => s.id === scriptId)?.ultima;
-  if (!ultima) return { motivo: 'lo script non è fra quelli salvati in questo account TradingView, o il loro elenco non si legge' };
+  const salvati = await scriptSalvati(evaluate);
+  if (!salvati) return { motivo: ELENCO_NON_LETTO };
+  const ultima = salvati.find((s) => s.id === scriptId)?.ultima;
+  if (!ultima) return { assente: true, motivo: 'lo script non è fra quelli salvati in questo account TradingView' };
   const fondo = Math.max(1, ultima - MAX_VERSIONI + 1);
   let illeggibili = 0;
   for (let n = ultima; n >= fondo; n--) {
@@ -305,6 +309,7 @@ async function cercaVersione(scriptId, code, evaluate) {
   }
   return {
     illeggibili,
+    ...(!illeggibili && { assente: true }),
     motivo: `nessuna delle ultime ${ultima - fondo + 1} versioni salvate su TradingView ha quel codice`
       + (illeggibili ? ` (${illeggibili} non si sono potute leggere)` : ''),
   };
@@ -317,7 +322,7 @@ async function cercaVersione(scriptId, code, evaluate) {
  */
 async function cercaScript(nome, code, evaluate) {
   const salvati = await scriptSalvati(evaluate);
-  if (!salvati) return { motivo: 'l\'elenco degli script salvati su TradingView non si legge' };
+  if (!salvati) return { motivo: ELENCO_NON_LETTO };
   const atteso = String(nome ?? '').trim().toLowerCase();
   const suo = (s) => s.nomi.some((n) => n.trim().toLowerCase() === atteso);
   let illeggibili = 0;
@@ -353,8 +358,9 @@ async function cercaScript(nome, code, evaluate) {
  *
  * `riferimento`: la richiesta di backtest letta prima del carico, per il segno «report da provare».
  *
- * @returns {Promise<{ok: true, entity_id, script_id, tv_version, version_number, proprieta_default?, input_diversi?} | {ok: false, motivo, assente?, guasto?}>}
- *   `assente`: lo script cercato non e' fra i salvati. `guasto`: il codice, se la colpa e' della piattaforma.
+ * @returns {Promise<{ok: true, entity_id, script_id, tv_version, version_number, proprieta_default?, input_diversi?} | {ok: false, motivo, assente?, definitivo?, guasto?}>}
+ *   `assente`: il codice cercato non e' fra i salvati. `definitivo`: riprovare darebbe lo stesso. Senza nessuno
+ *   dei due e' un guasto di passaggio; `guasto` e' il suo codice, se la colpa e' della piattaforma.
  */
 export async function caricaVersione({ script_id = null, nome = null, version_id, entity_id = null, mantieni_proprieta = false, riferimento = null }, deps = {}) {
   const {
@@ -381,6 +387,8 @@ export async function caricaVersione({ script_id = null, nome = null, version_id
   let nuovo = null;
   let toltaLaVecchia = false; // chiesto di toglierla: da qui puo' sparire in qualunque momento
   const presenti = async () => { const l = await elencoStudi(evaluate); return l && new Set(l.map((s) => s.id)); };
+  /** Una causa che riprovando non cambia: la versione stessa non va bene. */
+  const rifiuta = async (perche) => ({ ...await annulla(perche), definitivo: true });
   const annulla = async (perche) => {
     // Senza la prova che la vecchia c'e' ancora non si toglie la nuova: resterebbe un grafico vuoto.
     if (toltaLaVecchia) {
@@ -431,14 +439,15 @@ export async function caricaVersione({ script_id = null, nome = null, version_id
     // Con una chiave che non riconosce TradingView carica l'ultima versione senza dirlo.
     const letta = await leggiIdentita(nuovo, evaluate);
     if (letta.script_id !== script_id || letta.tv_version !== versione) {
-      return await annulla(`chiesta la versione ${versione}, TradingView ha caricato la ${letta.tv_version ?? '?'}`);
+      const perche = `chiesta la versione ${versione}, TradingView ha caricato la ${letta.tv_version ?? '?'}`;
+      return await (letta.script_id && letta.tv_version ? rifiuta(perche) : annulla(perche));
     }
     if (!await attendiCaricamento(nuovo, attesa)) return await annulla(`la versione ${versione} non ha finito di caricarsi`);
 
     if (proprieta) {
       const { resolved, unresolved } = resolveInputKeys(await readInputsInfo(nuovo, { evaluate }), proprieta);
       if (unresolved.length) {
-        return await annulla(`la versione ${versione} non ha queste Proprietà della strategia sul grafico: ${unresolved.map((k) => proprieta[k]?.name ?? k).join(', ')}`);
+        return await rifiuta(`la versione ${versione} non ha queste Proprietà della strategia sul grafico: ${unresolved.map((k) => proprieta[k]?.name ?? k).join(', ')}`);
       }
       const applicate = async () => readbackMatches(resolved, await readInputValues(nuovo, { evaluate }));
       if (!await applicate()) {
@@ -450,7 +459,7 @@ export async function caricaVersione({ script_id = null, nome = null, version_id
     }
     if (mantieni_proprieta) inputDiversi = await riportaAiDefault(nuovo, { evaluate, setInputs, attesa });
     const stato = await readStudyStatus(nuovo, { evaluate });
-    if (!stato.ok) return await annulla(`la versione ${versione} è in errore su TradingView: "${stato.error || 'errore di runtime'}"`);
+    if (!stato.ok) return await rifiuta(`la versione ${versione} è in errore su TradingView: "${stato.error || 'errore di runtime'}"`);
 
     if (entity_id) {
       toltaLaVecchia = true;
@@ -502,7 +511,8 @@ export const fermoCampagna = (numero, esito, poi) => `La campagna è della ${num
  * @param {string} o.soggetto  chi pretende la versione, col verbo: «Il backtest è»
  * @param {number|null} [o.riferimento]  la richiesta di backtest letta prima, per il report da provare
  * @param {string} [o.fermo]    solo verifica: con un altro codice non si carica niente e questo e' l'errore
- * @returns {Promise<{entity_id: string, avviso?: string, caricata?: object, errore?: string}>}
+ * @returns {Promise<{entity_id: string, avviso?: string, caricata?: object, errore?: string, guasto?: string}>}
+ *   `guasto`: il codice, se la giusta non si e' messa per un guasto di passaggio; senza, `errore` e' una versione sbagliata.
  *   `entity_id` e' quello da usare da qui in poi: cambia quando si carica una versione.
  */
 export async function portaVersione({ entity_id, versione, soggetto, mantieni_proprieta = false, fermo = null, riferimento = null }, deps = {}) {
@@ -519,6 +529,9 @@ export async function portaVersione({ entity_id, versione, soggetto, mantieni_pr
   const diversa = `${soggetto} della ${numero}, sul grafico c'è un altro codice`;
   await nota(`${diversa}: cerco la ${numero} fra le versioni salvate su TradingView`);
   const c = await carica({ script_id: v.script_id, version_id: versione.id, entity_id, mantieni_proprieta, riferimento }, { api });
+  if (!c.ok && !c.assente && !c.definitivo) {
+    return { entity_id, guasto: c.guasto ?? 'tradingview_unreachable', errore: `${diversa}. Non sono riuscito a mettere la ${numero}: ${c.motivo}` };
+  }
   if (!c.ok) {
     return { entity_id, errore: `${diversa}. Non sono riuscito a mettere la ${numero}: ${c.motivo}. ${rimedioVersione(numero)}; poi rilancia.` };
   }

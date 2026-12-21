@@ -187,7 +187,7 @@ export async function applyBacktest(opts, deps = {}) {
       { entity_id, versione: bt.project_version, soggetto: 'Il backtest è', riferimento: richiesta },
       { api, nota, verificaVersione, caricaVersione },
     );
-    if (v.errore) return fail('version_mismatch', v.errore);
+    if (v.errore) return fail(v.guasto ?? 'version_mismatch', v.errore);
     entity_id = v.entity_id;
     sullaVersione = { ...(v.caricata && { version_loaded: v.caricata }), ...(v.avviso && { version_warning: v.avviso }) };
     if (v.caricata) richiestaPrimaDellaVersione = richiesta;
