@@ -709,6 +709,13 @@ export async function grindSession(opts, deps = {}) {
         break ciclo;
       }
 
+      // Con l'account preso altrove a meta' run i numeri possono essere rimasti quelli di prima.
+      const guastoAllaFine = await guastoPagina().catch(() => null);
+      if (guastoAllaFine) {
+        await fermaPerGuasto(run, guastoAllaFine.kind, guastoAllaFine.detail);
+        break ciclo;
+      }
+
       try {
         try {
           await api.stageEquity(run.id, shot.file_path);

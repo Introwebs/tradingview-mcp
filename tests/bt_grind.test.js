@@ -2260,3 +2260,19 @@ test('versione che non si carica per un guasto di passaggio: la run resta in cod
     assert.ok(out.stopped_reason.detail.includes(esito.motivo));
   }
 });
+
+test('misura riuscita ma pagina guasta: non si salva, la run torna in coda; a pagina sana una lettura sola', async () => {
+  for (const guasto of [SESSIONE, CADUTA]) {
+    const { deps, v } = bancoCaduta();
+    let equity = 0;
+    deps.api.stageEquity = async () => { equity += 1; };
+    deps.guastoPagina = async () => guasto;
+    const out = await grindSession(GRIND, deps);
+    assert.deepEqual([v.status, v.backtest, equity, out.executed, out.stopped_reason?.kind], ['pending', 0, 0, 0, guasto.kind]);
+  }
+  const { deps, v } = bancoCaduta();
+  let letture = 0;
+  deps.guastoPagina = async () => { letture += 1; return null; };
+  assert.equal((await grindSession(GRIND, deps)).executed, 1);
+  assert.deepEqual([v.backtest, letture], [1, 1]);
+});

@@ -463,6 +463,17 @@ test('account in uso su un altro dispositivo: ferma la fase col motivo vero, e u
   assert.match(out.stopped_reason.detail, /altrove.*richiama bt_phase/);
 });
 
+test('prova misurata ma pagina guasta: i numeri non si registrano e la fase si ferma', async () => {
+  for (const kind of ['session_disconnected', 'tradingview_unreachable']) {
+    const b = banco({ metricsSeq: [M(), M({ net_profit: 200 }), M({ net_profit: 300 }), M({ net_profit: 400 })] });
+    let letture = 0;
+    b.deps.guastoPagina = async () => ((letture += 1) < 2 ? null : { kind, detail: 'guasto' });
+    const out = await eseguiFase({ campaign_id: 3, type: 'management', trials: tre, entity_id: 'ent1' }, b.deps);
+    assert.deepEqual([out.stopped_reason?.kind, out.executed, out.failed, letture], [kind, 1, 1, 2]);
+    assert.deepEqual(b.visto.inviate[0].rows.map((r) => r.status), ['measured', 'failed']);
+  }
+});
+
 test('uscite del nucleo: un anomalia ferma con il suo kind', async () => {
   const b = banco({ metricsSeq: [M()] });
   b.deps.readInputValues = async () => ({ in_0: 1, in_40: 10000 });   // il set non si vede mai

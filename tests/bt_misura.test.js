@@ -570,3 +570,24 @@ test('altra versione sul grafico e guasto di passaggio nel caricare la giusta: a
     intoccata(s);
   }
 });
+
+test('grafico vuoto e versione salvata in errore: configurazione col motivo vero, non un guasto da riprendere', async () => {
+  const s = scena({ studi: [] });
+  const r = await s.via({ caricaVersione: async () => ({ ok: false, definitivo: 'study_runtime_error', motivo: 'la versione 2.0 è in errore su TradingView: "Division by zero"', rimedio: 'Cosa fare: correggi il codice' }) });
+  assert.equal(r.classe, 'configurazione');
+  assert.match(r.error, /^study_runtime_error: .*Division by zero.*correggi il codice/);
+  assert.doesNotMatch(r.error, /script nuovo/);
+  intoccata(s);
+});
+
+test('dal vivo finto: account preso altrove subito prima di salvare → niente backtest, si riprende', async () => {
+  const s = scena();
+  let scattato = false;
+  const { captureScreenshot } = s.deps;
+  const r = await s.vera({
+    captureScreenshot: async (a) => { scattato = true; return captureScreenshot(a); },
+    guastoPagina: async () => (scattato ? { kind: 'session_disconnected', detail: 'in uso altrove' } : null),
+  });
+  assert.deepEqual([r.classe, r.error.split(':')[0], s.p.finalized.length], ['ambiente', 'session_disconnected', 0]);
+  intoccata(s);
+});

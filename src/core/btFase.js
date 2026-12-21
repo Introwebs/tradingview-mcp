@@ -137,6 +137,7 @@ const MOTIVI = {
   symbol_not_applied: 'il grafico non è passato al mercato della campagna',
   timeframe_not_applied: 'il grafico non è passato al timeframe della campagna',
   period_not_applied: 'TradingView non ha applicato il periodo della prova',
+  tradingview_unreachable: 'TradingView non risponde',
   session_disconnected: 'l\'account TradingView è in uso su un altro dispositivo',
   panel_not_open: 'il pannello Strategy Tester non si è aperto',
   // Dalla piattaforma.
@@ -654,13 +655,13 @@ export async function eseguiFase(opts, deps = {}) {
         riga = null;
         stop = { kind: 'runtime_error', detail: `eccezione durante la prova: ${err.message}` };
       }
-      // Con l'account in uso altrove il motivo e' quello, e uno zero trade non e' un risultato.
-      if (stop || riga?.status === 'zero_trades') {
-        const g = await guastoPagina().catch(() => null);
-        if (g?.kind === 'session_disconnected') {
-          riga = null;
-          stop = { kind: g.kind, detail: `${g.detail}: richiama bt_phase con phase_id ${esito.phase_id}, riparte dalle prove mancanti.` };
-        }
+      // A pagina guasta i numeri possono essere quelli di prima: non si registrano. Un fermo che c'e' gia'
+      // cambia motivo solo se l'account e' in uso altrove.
+      const guasto = await guastoPagina().catch(() => null);
+      if (guasto && (riga || guasto.kind === 'session_disconnected')) {
+        riga = null;
+        properties = undefined;
+        stop = { kind: guasto.kind, detail: `${guasto.detail}: richiama bt_phase con phase_id ${esito.phase_id}, riparte dalle prove mancanti.` };
       }
       const duration_ms = cron.chiudi()?.totale_ms ?? null;
 

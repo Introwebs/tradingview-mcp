@@ -62,7 +62,7 @@ const FRASI = {
   deep_backtest_error: (d) => `TradingView ha rifiutato il calcolo. ${rimedioRifiutoTv(d)}`,
   zero_trades: () => 'La strategia non ha fatto nessun trade nel periodo. Controlla leva e size nelle Proprietà, e che non sia in errore',
   strategy_in_error: () => 'La strategia sul grafico è in errore. Toglila e rimettila',
-  study_runtime_error: () => 'La strategia sul grafico è andata in errore. Toglila e rimettila',
+  study_runtime_error: () => 'La strategia va in errore su TradingView. Se è sul grafico toglila e rimettila',
   readback_mismatch: () => 'Un valore della configurazione non si è applicato. Controllalo nelle impostazioni della strategia',
   silent_noop: () => 'TradingView non ha ricalcolato dopo il cambio degli input. Controllali nelle impostazioni della strategia',
   unknown_input: () => 'La configurazione ha input che la strategia sul grafico non ha. Controlla i nomi',
@@ -228,6 +228,7 @@ async function esegui({ campaign_id, command_id = null }, deps) {
     await nota(`Sul grafico la strategia non c'è: aggiungo la versione ${versione.version_number}`);
     const riferimento = await richiestaCorrente();
     const c = await caricaVersione({ nome: name, version_id: versione.id, riferimento }, { api });
+    if (c.definitivo) throw new Fermo(c.definitivo, `La strategia non è sul grafico e aggiungerla non è riuscito: ${c.motivo}. ${c.rimedio}`);
     if (!c.ok && !c.assente) throw new Fermo(c.guasto ?? 'tradingview_unreachable', `La strategia non è sul grafico e aggiungerla non è riuscito: ${c.motivo}`);
     if (!c.ok) throw new Fermo('strategy_not_on_chart', `La strategia non è sul grafico e non sono riuscito ad aggiungerla: ${c.motivo}. ${rimedioVersione(versione.version_number).split(', poi togli')[0]}`);
     // Senza riferimento non c'e' niente da superare, e su un grafico vuoto non c'erano numeri di prima.
@@ -371,7 +372,7 @@ async function esegui({ campaign_id, command_id = null }, deps) {
           // La nota (editor lasciato aperto) e' gia' stata scritta.
           preparaTradingView: async () => { const r = await preparaTradingView(); return r.ok ? { ok: true } : r; },
           // Default e Proprieta' appena scritti sono di QUESTO studio: qui la versione non si cambia piu'.
-          caricaVersione: async () => ({ ok: false, definitivo: true, motivo: 'la versione sul grafico è cambiata durante la misura' }),
+          caricaVersione: async () => ({ ok: false, definitivo: 'version_mismatch', motivo: 'la versione sul grafico è cambiata durante la misura', rimedio: 'Cosa fare: non toccare il grafico durante la misura, e rilancia' }),
         },
       );
       const riga = grind.rows?.find((r) => r.status !== 'done');

@@ -18,7 +18,7 @@ const V17 = '//@version=6\nstrategy("S")\nx = input.bool(true, "Breakeven")\nplo
 function pagina({
   salvate = { '1.0': 'vecchio', '2.0': V16, '3.0': V17 }, inserisci = 'giusta', facade = 'ok', caricamenti = 2, listaOk = true,
   suGrafico = [{ id: 'old', script_id: ID, ver: '3.0' }], togliVecchio = true, dopoAttese = 0, stato = null,
-  statoVecchio = null, valoriVecchio = null, proprietaNuovo = 'pyramiding', dopoTolto = null, defval = null, nomeScript = 'S',
+  mutoPer = Infinity, aMano = null, statoVecchio = null, valoriVecchio = null, proprietaNuovo = 'pyramiding', dopoTolto = null, defval = null, nomeScript = 'S',
 } = {}) {
   const visto = { get: [], inserite: [], tolti: [] };
   const crea = ({ id, script_id, ver, nome = 'S', strategia = true }) => {
@@ -68,7 +68,14 @@ function pagina({
           studi.push(s);
           return s;
         };
-        if (inserisci === 'appesa') { aggiungi(); studi[studi.length - 1].metaInfo = () => { throw new Error('non pronto'); }; return new Promise(() => {}); }
+        if (aMano) studi.push(crea(aMano)); // un indicatore messo da una persona nello stesso momento
+        if (inserisci === 'appesa') {
+          const s = aggiungi();
+          const vera = s.metaInfo;
+          let letture = 0;
+          s.metaInfo = () => { if ((letture += 1) <= mutoPer) throw new Error('non pronto'); return vera(); };
+          return new Promise(() => {});
+        }
         if (inserisci === 'tardi') { await new Promise((r) => setTimeout(r, 60)); return aggiungi(); }
         const s = aggiungi();
         return inserisci === 'orfano' ? null : s; // orfano: aggiunto al grafico, ma senza dirlo
@@ -493,13 +500,27 @@ test('grafico senza strategia: solo una ricerca completa dice che lo script non 
 
 test('inserimento che non risponde mai: lo studio aggiunto a meta\' si toglie, gli altri restano', async () => {
   for (const suGrafico of [[], [{ id: 'old', script_id: ID, ver: '3.0' }, { id: 'rsi', script_id: 'STD;RSI', strategia: false }]]) {
-    const p = pagina({ suGrafico, inserisci: 'appesa' });
     const base = suGrafico.length ? { script_id: ID, version_id: 16, entity_id: 'old' } : INSERISCI;
+    const prima = suGrafico.map((s) => s.id);
+    // Dice il suo script dopo qualche lettura: e' il nostro, si toglie. Il volume aggiunto a mano resta.
+    const p = pagina({ suGrafico, inserisci: 'appesa', mutoPer: 6, aMano: { id: 'vol', script_id: null, nome: 'Volume', strategia: false } });
     const r = await caricaVersione(base, { ...deps(p), timeoutMs: 30 });
     assert.equal(r.ok, false);
     assert.match(r.motivo, /nessuna risposta in tempo/);
-    assert.deepEqual(p.chart.getAllStudies().map((s) => s.id), suGrafico.map((s) => s.id));
+    assert.deepEqual(p.chart.getAllStudies().map((s) => s.id), [...prima, 'vol']);
+    // Non lo dice mai: non si tocca, e lo si scrive.
+    const q = pagina({ suGrafico, inserisci: 'appesa' });
+    const m = await caricaVersione(base, { ...deps(q), timeoutMs: 30 });
+    assert.deepEqual(q.visto.tolti, []);
+    assert.match(m.motivo, /non riconosco.*toglilo/);
   }
+});
+
+test('inserimento riuscito e poi rifiutato: si toglie solo lo studio inserito', async () => {
+  const p = pagina({ inserisci: 'altra', aMano: { id: 'vol', script_id: null, nome: 'Volume', strategia: false } });
+  const r = await caricaVersione(CARICA, deps(p));
+  assert.deepEqual([r.ok, p.visto.tolti], [false, ['new1']]);
+  assert.doesNotMatch(r.motivo, /non riconosco/);
 });
 
 test('la giusta non si carica: solo un codice che manca o e\' davvero un altro e\' una versione sbagliata', async () => {
@@ -515,10 +536,13 @@ test('la giusta non si carica: solo un codice che manca o e\' davvero un altro e
     });
     assert.ok(r.errore);
     assert.deepEqual(p.studi(), [['old', '3.0']], 'il grafico resta com\'era');
+    testi.push(r.errore);
     return [r.guasto, /script nuovo/.test(r.errore)];
   };
   const TV = ['tradingview_unreachable', false];
   const SBAGLIATA = [undefined, true];
+  const DEFINITIVA = [undefined, false];
+  const testi = [];
   assert.deepEqual(await prova({ inserisci: 'tardi' }, { d: { timeoutMs: 5 } }), TV, 'nessuna risposta');
   await new Promise((s) => setTimeout(s, 80));
   assert.deepEqual(await prova({ facade: 'giu' }), TV, 'elenco non letto');
@@ -526,7 +550,10 @@ test('la giusta non si carica: solo un codice che manca o e\' davvero un altro e
   assert.deepEqual(await prova({}, { d: { api: { versionCode: async () => { throw new Error('GET /x → HTTP 503: corpo'); } } } }), ['platform_unreachable', false]);
   assert.deepEqual(await prova({ caricamenti: Infinity }), TV, 'non finisce di caricarsi');
   assert.deepEqual(await prova({}, { code: 'altro' }), SBAGLIATA, 'codice non salvato');
-  assert.deepEqual(await prova({ inserisci: 'altra' }), SBAGLIATA, 'caricata un\'altra');
-  assert.deepEqual(await prova({ proprietaNuovo: 'Margin Long' }), SBAGLIATA, 'Proprieta\' che la versione non ha');
-  assert.deepEqual(await prova({ stato: 'Division by zero' }), SBAGLIATA, 'versione in errore');
+  assert.deepEqual(await prova({ inserisci: 'altra' }), DEFINITIVA, 'caricata un\'altra');
+  assert.match(testi.at(-1), /ha caricato la 3\.0.*Cosa fare: .*ricarica/i);
+  assert.deepEqual(await prova({ proprietaNuovo: 'Margin Long' }), DEFINITIVA, 'Proprieta\' che la versione non ha');
+  assert.match(testi.at(-1), /pyramiding.*Cosa fare: .*Proprietà/);
+  assert.deepEqual(await prova({ stato: 'Division by zero' }), DEFINITIVA, 'versione in errore');
+  assert.match(testi.at(-1), /Division by zero.*Cosa fare: .*correggi il codice/);
 });

@@ -358,9 +358,9 @@ async function cercaScript(nome, code, evaluate) {
  *
  * `riferimento`: la richiesta di backtest letta prima del carico, per il segno «report da provare».
  *
- * @returns {Promise<{ok: true, entity_id, script_id, tv_version, version_number, proprieta_default?, input_diversi?} | {ok: false, motivo, assente?, definitivo?, guasto?}>}
- *   `assente`: il codice cercato non e' fra i salvati. `definitivo`: riprovare darebbe lo stesso. Senza nessuno
- *   dei due e' un guasto di passaggio; `guasto` e' il suo codice, se la colpa e' della piattaforma.
+ * @returns {Promise<{ok: true, entity_id, script_id, tv_version, version_number, proprieta_default?, input_diversi?} | {ok: false, motivo, assente?, definitivo?, rimedio?, guasto?}>}
+ *   `assente`: il codice cercato non e' fra i salvati. `definitivo`: il codice di una causa che riprovando non
+ *   cambia, col suo `rimedio`. Senza nessuno dei due e' un guasto di passaggio; `guasto` e' il suo codice, se la colpa e' della piattaforma.
  */
 export async function caricaVersione({ script_id = null, nome = null, version_id, entity_id = null, mantieni_proprieta = false, riferimento = null }, deps = {}) {
   const {
@@ -388,7 +388,7 @@ export async function caricaVersione({ script_id = null, nome = null, version_id
   let toltaLaVecchia = false; // chiesto di toglierla: da qui puo' sparire in qualunque momento
   const presenti = async () => { const l = await elencoStudi(evaluate); return l && new Set(l.map((s) => s.id)); };
   /** Una causa che riprovando non cambia: la versione stessa non va bene. */
-  const rifiuta = async (perche) => ({ ...await annulla(perche), definitivo: true });
+  const rifiuta = async (codice, perche, rimedio) => ({ ...await annulla(perche), definitivo: codice, rimedio: `Cosa fare: ${rimedio}` });
   const annulla = async (perche) => {
     // Senza la prova che la vecchia c'e' ancora non si toglie la nuova: resterebbe un grafico vuoto.
     if (toltaLaVecchia) {
@@ -400,17 +400,25 @@ export async function caricaVersione({ script_id = null, nome = null, version_id
           : '; sul grafico non c\'è più nessuna delle due: rimetti la strategia a mano'));
       }
     }
-    // Uno studio rimasto a meta' (l'inserimento non ha mai risposto) puo' non dire ancora il suo script.
-    const aggiunti = async () => ((await elencoStudi(evaluate)) || [])
-      .filter((s) => s.id === nuovo || (!idPrima.has(s.id) && (!s.script_id || s.script_id === script_id))).map((s) => s.id);
-    const daTogliere = new Set(await aggiunti());
-    if (nuovo) daTogliere.add(nuovo);
+    // Si toglie solo cio' che e' di sicuro nostro: nel frattempo una persona puo' aver aggiunto un indicatore.
+    // Senza l'id (l'inserimento non ha mai risposto) lo dice lo script dello studio, che puo' tardare un po'.
+    const comparsi = async () => ((await elencoStudi(evaluate)) || []).filter((s) => !idPrima.has(s.id));
+    let ignoti = [];
+    let daTogliere = [nuovo];
+    if (!nuovo) {
+      const limite = now() + 3000;
+      let visti = await comparsi();
+      while (visti.some((s) => !s.script_id) && now() < limite) { await sleep(250); visti = await comparsi(); }
+      ignoti = visti.filter((s) => !s.script_id);
+      daTogliere = visti.filter((s) => s.script_id === script_id).map((s) => s.id);
+    }
     for (const id of daTogliere) await togliStudio(id, evaluate);
-    const rimasti = daTogliere.size ? await aggiunti() : [];
+    const rimasti = daTogliere.length ? (await comparsi()).filter((s) => daTogliere.includes(s.id)) : [];
     // La vecchia puo' andarsene proprio adesso, dopo la rilettura: allora si dice.
     const ora = toltaLaVecchia ? await presenti() : null;
     return no(perche
       + (rimasti.length ? '; attenzione: sul grafico è rimasta anche la copia appena aggiunta, toglila a mano' : '')
+      + (ignoti.length ? '; attenzione: sul grafico è comparso uno studio che non riconosco: se è la strategia, toglilo a mano' : '')
       + (ora && !ora.has(entity_id) && !rimasti.length ? '; attenzione: sul grafico non c\'è più nemmeno la strategia di prima, rimettila a mano' : ''));
   };
 
@@ -440,14 +448,14 @@ export async function caricaVersione({ script_id = null, nome = null, version_id
     const letta = await leggiIdentita(nuovo, evaluate);
     if (letta.script_id !== script_id || letta.tv_version !== versione) {
       const perche = `chiesta la versione ${versione}, TradingView ha caricato la ${letta.tv_version ?? '?'}`;
-      return await (letta.script_id && letta.tv_version ? rifiuta(perche) : annulla(perche));
+      return await (letta.script_id && letta.tv_version ? rifiuta('version_mismatch', perche, 'ricarica la pagina di TradingView e rilancia') : annulla(perche));
     }
     if (!await attendiCaricamento(nuovo, attesa)) return await annulla(`la versione ${versione} non ha finito di caricarsi`);
 
     if (proprieta) {
       const { resolved, unresolved } = resolveInputKeys(await readInputsInfo(nuovo, { evaluate }), proprieta);
       if (unresolved.length) {
-        return await rifiuta(`la versione ${versione} non ha queste Proprietà della strategia sul grafico: ${unresolved.map((k) => proprieta[k]?.name ?? k).join(', ')}`);
+        return await rifiuta('version_mismatch', `la versione ${versione} non ha queste Proprietà della strategia sul grafico: ${unresolved.map((k) => proprieta[k]?.name ?? k).join(', ')}`, `metti tu la versione ${versione} dello script al posto della strategia sul grafico, controlla le Proprietà (capitale, commissioni, size) e rilancia`);
       }
       const applicate = async () => readbackMatches(resolved, await readInputValues(nuovo, { evaluate }));
       if (!await applicate()) {
@@ -459,7 +467,7 @@ export async function caricaVersione({ script_id = null, nome = null, version_id
     }
     if (mantieni_proprieta) inputDiversi = await riportaAiDefault(nuovo, { evaluate, setInputs, attesa });
     const stato = await readStudyStatus(nuovo, { evaluate });
-    if (!stato.ok) return await rifiuta(`la versione ${versione} è in errore su TradingView: "${stato.error || 'errore di runtime'}"`);
+    if (!stato.ok) return await rifiuta('study_runtime_error', `la versione ${versione} è in errore su TradingView: "${stato.error || 'errore di runtime'}"`, 'correggi il codice, salva una versione nuova su TradingView e su Pine Algos e lancia con quella');
 
     if (entity_id) {
       toltaLaVecchia = true;
@@ -533,7 +541,7 @@ export async function portaVersione({ entity_id, versione, soggetto, mantieni_pr
     return { entity_id, guasto: c.guasto ?? 'tradingview_unreachable', errore: `${diversa}. Non sono riuscito a mettere la ${numero}: ${c.motivo}` };
   }
   if (!c.ok) {
-    return { entity_id, errore: `${diversa}. Non sono riuscito a mettere la ${numero}: ${c.motivo}. ${rimedioVersione(numero)}; poi rilancia.` };
+    return { entity_id, errore: `${diversa}. Non sono riuscito a mettere la ${numero}: ${c.motivo}. ${c.assente ? `${rimedioVersione(numero)}; poi rilancia` : c.rimedio}.` };
   }
   await nota(`Sul grafico adesso c'è la ${numero} (versione ${c.tv_version} su TradingView) al posto della versione ${v.tv_version}`
     + (c.proprieta_default ? '. Quella di prima era in errore: le Proprietà (capitale, commissioni, size) sono quelle scritte nel codice, controllale' : '')
