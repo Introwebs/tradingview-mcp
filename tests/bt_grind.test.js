@@ -1803,3 +1803,23 @@ test('strategia in errore e versione giusta che non si riesce a mettere → vers
   const out = await grindSession(OPZ, deps);
   assert.deepEqual([out.stopped_reason.kind, out.stopped_reason.run_id, passi], ['version_mismatch', 1, []]);
 });
+
+test('preparazione fallita: il grind lancia con il kind e non segna nessuna run', async () => {
+  const marcate = [];
+  const { deps } = makeDeps({ runs: [{ id: 1, symbol: 'EURUSD', timeframe: '15', input_set: { in_0: 2 }, label: 'a' }], metricsSeq: [M()] });
+  deps.api.markRunning = async (id) => { marcate.push(['running', id]); return {}; };
+  deps.api.markFailed = async (id) => { marcate.push(['failed', id]); return {}; };
+  deps.preparaTradingView = async () => ({ ok: false, error: { kind: 'window_hidden', detail: 'La finestra è nascosta.' } });
+  await assert.rejects(
+    grindSession({ session_id: 7, entity_id: 'ent1', period_start: '2023-01-01', period_end: '2025-01-01', recalc_timeout_ms: 50, recalc_stable_checks: 1 }, deps),
+    (e) => e.kind === 'window_hidden' && /nascosta/.test(e.message),
+  );
+  assert.deepEqual(marcate, []);
+});
+
+test('preparazione con una nota: arriva ad api.progress', async () => {
+  const { deps, seen } = makeDeps({ runs: [], metricsSeq: [M()] });
+  deps.preparaTradingView = async () => ({ ok: true, nota: 'NOTA-DI-PREPARAZIONE' });
+  await grindSession({ session_id: 7, entity_id: 'ent1', command_id: 5, period_start: '2023-01-01', period_end: '2025-01-01', recalc_timeout_ms: 50, recalc_stable_checks: 1 }, deps);
+  assert.ok(seen.progress.includes('NOTA-DI-PREPARAZIONE'));
+});

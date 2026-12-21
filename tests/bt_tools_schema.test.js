@@ -148,3 +148,13 @@ test('bt_check_version: serve la versione, la strategia e facoltativa, e la desc
   assert.equal(s.safeParse({ entity_id: 'abc' }).success, false);
   assert.match(tool('bt_check_version').desc, /sola lettura/i);
 });
+
+test('un errore con `kind` (window_hidden, panel_not_open) arriva a chi chiama, senza perderlo', async () => {
+  const { rispostaErrore } = await import('../src/tools/_format.js');
+  const e = Object.assign(new Error('La finestra è nascosta'), { kind: 'window_hidden' });
+  const r = rispostaErrore(e);
+  assert.equal(r.isError, true);
+  assert.deepEqual(JSON.parse(r.content[0].text), { success: false, error: 'La finestra è nascosta', kind: 'window_hidden' });
+  assert.equal('kind' in JSON.parse(rispostaErrore(new Error('x')).content[0].text), false, 'senza kind, la forma di sempre');
+  assert.equal(JSON.parse(rispostaErrore(e, 'altro testo').content[0].text).error, 'altro testo');
+});

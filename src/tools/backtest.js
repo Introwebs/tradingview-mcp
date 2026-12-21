@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { jsonResult } from './_format.js';
+import { jsonResult, rispostaErrore } from './_format.js';
 import * as core from '../core/backtest.js';
 import { resolveConfig, makeApi } from '../core/pinealgos.js';
 import { applyBacktest } from '../core/btApply.js';
@@ -38,7 +38,7 @@ export function registerBacktestTools(server) {
         const api = makeApi({ base, token });
         return jsonResult(await core.grindSession(args, { api }));
       } catch (err) {
-        return jsonResult({ success: false, error: err.message }, true);
+        return rispostaErrore(err);
       }
     }
   );
@@ -144,7 +144,7 @@ export function registerBacktestTools(server) {
         const error = err?.piattaforma_all_avvio
           ? `La piattaforma non risponde: ${err.message}. Nessuna prova è stata eseguita.`
           : err.message;
-        return jsonResult({ success: false, error }, true);
+        return rispostaErrore(err, error);
       }
     }
   );

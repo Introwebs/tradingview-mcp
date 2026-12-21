@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
 import vm from 'node:vm';
-import { preparaTradingView } from '../src/core/btPronto.js';
+import { preparaTradingView, EDITOR_VISIBILE } from '../src/core/btPronto.js';
 import { FIND_DIRTY } from '../src/core/pine.js';
 
 const SALVATO = 'button-x apply-common-tooltip saved-lN2I26jn button-y';
@@ -23,22 +23,32 @@ test('FIND_DIRTY: unsaved- = modificato, saved- = pulito, altro o assente = igno
   assert.equal(dirty(undefined), null);
 });
 
-/** Banco: `s` = stato della pagina. Registra le chiamate. */
-function banco({ nascosta = false, editor = false, sporco = false, tornaVisibile = true, servizio = true, pannello = { ok: true } } = {}) {
+/** Banco: `s` = stato della pagina. `log` = eventi, `exprs` = espressioni valutate. */
+function banco({
+  nascosta = false, editor = false, sporco = false, servizio = true, pannello = { ok: true },
+  tornaVisibile = true, visibileDopoLetture = null, pulsante = true, evaluateLancia = false,
+} = {}) {
   const log = [];
+  const exprs = [];
+  let letture = 0;
   const s = { nascosta, editor, sporco };
   return {
-    log, s,
+    log, exprs, s,
     client: { Page: { bringToFront: async () => { log.push('bringToFront'); if (tornaVisibile) s.nascosta = false; } } },
     evaluate: async (expr) => {
-      if (expr.includes('document.hidden')) return { ...s };
-      if (expr.includes("querySelector('.monaco-editor')") && !expr.includes('hidden')) return s.editor;
+      exprs.push(expr);
+      if (evaluateLancia) throw new Error('cdp');
+      if (expr.includes('document.hidden')) {
+        letture += 1;
+        if (s.nascosta && visibileDopoLetture != null && letture > visibileDopoLetture) s.nascosta = false;
+        return { ...s };
+      }
+      if (expr === EDITOR_VISIBILE) return s.editor;
       if (expr.includes('closeSidePanel') || expr.includes('webpackChunk')) {
         if (!servizio) return { trovato: false };
-        log.push('closeSidePanel(pine)'); s.editor = false; return { trovato: true, valore: true };
+        log.push('closeSidePanel'); s.editor = false; return { trovato: true, valore: true };
       }
-      // attendiPulsantePeriodo
-      return { trovato: true, label: 'x', larghezza: 900 };
+      return { trovato: pulsante, label: 'x', larghezza: 900 }; // attendiPulsantePeriodo
     },
     ensureTesterPanel: async () => { log.push('pannello'); return pannello; },
     sleep: async () => {},
@@ -46,37 +56,54 @@ function banco({ nascosta = false, editor = false, sporco = false, tornaVisibile
 }
 const esegui = (b) => preparaTradingView({ client: b.client, evaluate: b.evaluate, ensureTesterPanel: b.ensureTesterPanel, sleep: b.sleep });
 
+test('EDITOR_VISIBILE conta solo l\'editor Pine visibile, non le istanze fantasma 0x0', () => {
+  const nodo = (visibile) => ({ offsetParent: visibile ? {} : null, offsetWidth: visibile ? 800 : 0, offsetHeight: visibile ? 600 : 0 });
+  const conta = (nodi) => vm.runInNewContext(EDITOR_VISIBILE, { document: { querySelectorAll: () => nodi } });
+  assert.equal(conta([nodo(false)]), false, 'solo un fantasma');
+  assert.equal(conta([]), false);
+  assert.equal(conta([nodo(false), nodo(true)]), true);
+});
+
 test('finestra visibile: nessun bringToFront', async () => {
   const b = banco();
   assert.deepEqual(await esegui(b), { ok: true });
   assert.deepEqual(b.log, ['pannello']);
 });
 
-test('finestra nascosta: bringToFront, rilegge, prosegue', async () => {
-  const b = banco({ nascosta: true });
+test('finestra nascosta: bringToFront, poi si aspetta fino a ~2 s che torni visibile', async () => {
+  const b = banco({ nascosta: true, tornaVisibile: false, visibileDopoLetture: 4 });
   assert.deepEqual(await esegui(b), { ok: true });
   assert.deepEqual(b.log, ['bringToFront', 'pannello']);
 });
 
-test('finestra ancora nascosta dopo bringToFront: window_hidden col rimedio, il pannello non si tocca', async () => {
+test('ancora nascosta ma il pannello si apre: si misura, con una nota in italiano', async () => {
   const b = banco({ nascosta: true, tornaVisibile: false });
+  const r = await esegui(b);
+  assert.equal(r.ok, true);
+  assert.match(r.nota, /finestra di TradingView/);
+  assert.ok(b.log.includes('pannello'));
+});
+
+test('ancora nascosta E pannello non pronto: window_hidden col rimedio', async () => {
+  const b = banco({ nascosta: true, tornaVisibile: false, pannello: { ok: false, error: 'x' } });
   const r = await esegui(b);
   assert.equal(r.ok, false);
   assert.equal(r.error.kind, 'window_hidden');
   assert.match(r.error.detail, /primo piano/);
-  assert.ok(!b.log.includes('pannello'));
 });
 
-test('pannello non pronto: panel_not_open col motivo del pannello', async () => {
+test('pannello non pronto con la pagina visibile: panel_not_open col motivo del pannello', async () => {
   const b = banco({ pannello: { ok: false, error: 'pannello chiuso' } });
-  const r = await esegui(b);
-  assert.deepEqual(r, { ok: false, error: { kind: 'panel_not_open', detail: 'pannello chiuso' } });
+  assert.deepEqual(await esegui(b), { ok: false, error: { kind: 'panel_not_open', detail: 'pannello chiuso' } });
 });
 
-test('editor aperto e pulito: chiuso con closeSidePanel prima del pannello', async () => {
+test('editor aperto e pulito: chiuso con closeSidePanel(\'pine\') di PageLayoutService, prima del pannello', async () => {
   const b = banco({ editor: true, sporco: false });
   assert.deepEqual(await esegui(b), { ok: true });
-  assert.deepEqual(b.log, ['closeSidePanel(pine)', 'pannello']);
+  assert.deepEqual(b.log, ['closeSidePanel', 'pannello']);
+  const chiusura = b.exprs.find((e) => e.includes('closeSidePanel'));
+  assert.ok(chiusura.includes('PageLayoutService'));
+  assert.ok(chiusura.includes("closeSidePanel('pine')"));
 });
 
 test('editor con modifiche non salvate: non si tocca, si prosegue con una nota', async () => {
@@ -90,14 +117,31 @@ test('editor con modifiche non salvate: non si tocca, si prosegue con una nota',
 test('editor in stato ignoto: non si chiude, nota', async () => {
   const b = banco({ editor: true, sporco: null });
   const r = await esegui(b);
-  assert.equal(r.ok, true);
   assert.match(r.nota, /Non so se/);
   assert.deepEqual(b.log, ['pannello']);
+});
+
+test('note insieme: finestra nascosta ed editor modificato', async () => {
+  const b = banco({ nascosta: true, tornaVisibile: false, editor: true, sporco: true });
+  const r = await esegui(b);
+  assert.match(r.nota, /finestra di TradingView/);
+  assert.match(r.nota, /modifiche non salvate/);
 });
 
 test('servizio non trovato: si prosegue senza errore', async () => {
   const b = banco({ editor: true, sporco: false, servizio: false });
   assert.equal((await esegui(b)).ok, true);
+  assert.deepEqual(b.log, ['pannello']);
+});
+
+test('pulsante del periodo mai trovato: si prosegue lo stesso, ok', async () => {
+  const b = banco({ pulsante: false });
+  assert.deepEqual(await esegui(b), { ok: true });
+});
+
+test('evaluate che lancia ovunque: si prosegue col pannello, ok', async () => {
+  const b = banco({ evaluateLancia: true });
+  assert.deepEqual(await esegui(b), { ok: true });
   assert.deepEqual(b.log, ['pannello']);
 });
 

@@ -8,3 +8,8 @@ export function jsonResult(obj, isError = false) {
     ...(isError && { isError: true }),
   };
 }
+
+/** Risposta d'errore di uno strumento: il `kind` dell'errore (window_hidden, panel_not_open...) non si perde. */
+export function rispostaErrore(err, messaggio = err.message) {
+  return jsonResult({ success: false, error: messaggio, ...(err.kind && { kind: err.kind }) }, true);
+}

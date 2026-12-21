@@ -2,9 +2,11 @@
  * Prepara TradingView prima di una misura: finestra in primo piano, editor Pine chiuso se si puo',
  * pannello del tester aperto e montato.
  *
- * Perche': con la finestra nascosta TradingView smette di ridisegnare e il report non arriva; con
- * l'editor Pine aperto il tester resta stretto o coperto e il pulsante del periodo sparisce. Le
- * misure fallivano con motivi che puntavano altrove.
+ * Perche': con l'editor Pine aperto il tester resta stretto o coperto e il pulsante del periodo
+ * sparisce; con la finestra nascosta TradingView ridisegna poco. Ma `document.hidden` non e' un
+ * segnale affidabile (provato dal vivo: a finestra ridotta a icona resta falso e una bt_apply
+ * completa riesce lo stesso; altrove resta vero con la finestra davanti), quindi da solo non
+ * ferma la misura: `window_hidden` solo se la pagina e' ancora nascosta E il pannello non si apre.
  *
  * Ordine: finestra visibile -> editor chiuso (solo se pulito) -> pannello del tester -> attesa che
  * il suo contenuto sia montato. Ogni passo che dipende da TradingView e' opzionale: senza `evaluate`
@@ -18,17 +20,28 @@ import { trovaServizio } from './tvServizi.js';
 
 const dormi = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Solo l'editor Pine VISIBILE: TradingView tiene istanze Monaco fantasma 0x0 (vedi FIND_MONACO).
+export const EDITOR_VISIBILE = `
+  (function() {
+    var c = document.querySelectorAll('.monaco-editor.pine-editor-monaco');
+    for (var i = 0; i < c.length; i++) {
+      if (c[i].offsetParent && c[i].offsetWidth > 0 && c[i].offsetHeight > 0) return true;
+    }
+    return false;
+  })()
+`;
+
 const LEGGI_STATO = `
   (function() {
     return {
       nascosta: !!document.hidden,
-      editor: !!document.querySelector('.monaco-editor'),
+      editor: ${EDITOR_VISIBILE},
       sporco: ${FIND_DIRTY},
     };
   })()
 `;
 
-const EDITOR_APERTO = `!!document.querySelector('.monaco-editor')`;
+const NOTA_FINESTRA = 'La finestra di TradingView risulta nascosta: provo a misurare lo stesso. Se i numeri non arrivano, portala in primo piano.';
 
 /**
  * @param {object} p
@@ -40,19 +53,22 @@ const EDITOR_APERTO = `!!document.querySelector('.monaco-editor')`;
  *   `nota`: frase in italiano per l'avanzamento (es. editor lasciato aperto perche' modificato).
  */
 export async function preparaTradingView({ client, evaluate, ensureTesterPanel, sleep = dormi }) {
-  let nota;
+  const note = [];
+  let ancoraNascosta = false;
 
   if (evaluate) {
     let stato = await evaluate(LEGGI_STATO).catch(() => null);
 
     // Finestra nascosta: bringToFront solo in questo caso, mai a rubare il fuoco se e' gia' visibile.
+    // Poi si attende fino a ~2 s che la pagina torni visibile; se non torna si prosegue lo stesso.
     if (stato?.nascosta) {
       try { await client?.Page?.bringToFront?.(); } catch { /* si rilegge comunque */ }
-      await sleep(400);
-      stato = await evaluate(LEGGI_STATO).catch(() => null);
-      if (stato?.nascosta) {
-        return { ok: false, error: { kind: 'window_hidden', detail: 'La finestra di TradingView è ridotta a icona o coperta, e così non ridisegna i grafici. Portala in primo piano e rilancia.' } };
+      for (let i = 0; i < 8; i++) {
+        await sleep(250);
+        stato = await evaluate(LEGGI_STATO).catch(() => null);
+        if (!stato?.nascosta) break;
       }
+      ancoraNascosta = !!stato?.nascosta;
     }
 
     // Editor Pine aperto: restringe o copre il tester. Si chiude solo se si sa che non perde nulla.
@@ -62,20 +78,21 @@ export async function preparaTradingView({ client, evaluate, ensureTesterPanel, 
         if (r.trovato) {
           for (let i = 0; i < 10; i++) {
             await sleep(250);
-            if (!(await evaluate(EDITOR_APERTO).catch(() => true))) break;
+            if (!(await evaluate(EDITOR_VISIBILE).catch(() => true))) break;
           }
         }
         // Servizio non trovato: si prosegue, il periodo regge anche con il tester stretto.
       } else {
-        nota = stato.sporco === true
+        note.push(stato.sporco === true
           ? 'L\'editor Pine ha modifiche non salvate: non lo chiudo e procedo con il pannello più stretto.'
-          : 'Non so se l\'editor Pine ha modifiche non salvate: non lo chiudo e procedo con il pannello più stretto.';
+          : 'Non so se l\'editor Pine ha modifiche non salvate: non lo chiudo e procedo con il pannello più stretto.');
       }
     }
   }
 
   const pannello = await ensureTesterPanel();
   if (!pannello?.ok) {
+    if (ancoraNascosta) return { ok: false, error: { kind: 'window_hidden', detail: 'La finestra di TradingView risulta nascosta (ridotta a icona o coperta) e il pannello del Strategy Tester non si apre. Portala in primo piano e rilancia.' } };
     return { ok: false, error: { kind: 'panel_not_open', detail: pannello?.error || 'pannello Strategy Tester non pronto' } };
   }
 
@@ -85,7 +102,8 @@ export async function preparaTradingView({ client, evaluate, ensureTesterPanel, 
     try { await attendiPulsantePeriodo({ evaluate, sleep, timeoutMs: 4000 }); } catch { /* nessun nuovo errore */ }
   }
 
-  return nota ? { ok: true, nota } : { ok: true };
+  if (ancoraNascosta) note.unshift(NOTA_FINESTRA);
+  return note.length ? { ok: true, nota: note.join(' ') } : { ok: true };
 }
 
 /**

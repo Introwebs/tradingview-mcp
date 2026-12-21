@@ -589,3 +589,20 @@ test('piattaforma senza expected_version: nessuna verifica', async () => {
   b.deps.verificaVersione = async () => { throw new Error('non deve essere chiamata'); };
   assert.equal((await eseguiFase({ campaign_id: 3, type: 'management', trials: tre, entity_id: 'ent1' }, b.deps)).executed, 3);
 });
+
+test('preparazione fallita: la fase lancia con il kind e non misura nessuna prova', async () => {
+  const b = banco({ metricsSeq: [M()] });
+  b.deps.preparaTradingView = async () => ({ ok: false, error: { kind: 'window_hidden', detail: 'La finestra è nascosta.' } });
+  await assert.rejects(
+    eseguiFase({ campaign_id: 3, type: 'management', trials: tre, entity_id: 'ent1' }, b.deps),
+    (e) => e.kind === 'window_hidden' && /nascosta/.test(e.message) && /phase_id/.test(e.message),
+  );
+  assert.deepEqual([b.visto.inviate.length, b.chart.setInputsChiamate, b.visto.altreChiamate], [0, 0, []]);
+});
+
+test('preparazione con una nota: arriva ad api.progress', async () => {
+  const b = banco({ metricsSeq: [M(), M({ net_profit: 200 }), M({ net_profit: 300 }), M({ net_profit: 400 })] });
+  b.deps.preparaTradingView = async () => ({ ok: true, nota: 'NOTA-DI-PREPARAZIONE' });
+  await eseguiFase({ campaign_id: 3, type: 'management', trials: tre, entity_id: 'ent1', command_id: 9 }, b.deps);
+  assert.ok(b.visto.progress.includes('NOTA-DI-PREPARAZIONE'));
+});
