@@ -50,14 +50,15 @@ export function makeApi({
 
   // La parte comune a `req` e `reqConEsito`: invia, applica timeout e ritento sul 429, e torna
   // la risposta grezza. Cosa fare di un !ok lo decide il chiamante.
-  // `firmato`: `path` e' un URL intero gia' firmato, che si apre da solo e non deve ricevere il token.
-  async function inviaConRitento(method, path, { body, raw, firmato = false } = {}) {
+  // `intero`: `path` e' un URL completo, non un percorso della piattaforma. `senzaToken`: non e' la
+  // piattaforma, il token non parte. Su un redirect verso un'altra origine lo toglie gia' `fetch`.
+  async function inviaConRitento(method, path, { body, raw, intero = false, senzaToken = false } = {}) {
     for (let tentativo = 0; ; tentativo++) {
       let res;
       try {
-        res = await fetchImpl(firmato ? path : `${base}${path}`, {
+        res = await fetchImpl(intero ? path : `${base}${path}`, {
           method,
-          headers: firmato ? {} : raw ? headers() : headers(body ? { 'Content-Type': 'application/json' } : {}),
+          headers: senzaToken ? {} : raw ? headers() : headers(body ? { 'Content-Type': 'application/json' } : {}),
           body: raw ? raw : body ? JSON.stringify(body) : undefined,
           // Il grind gira dentro un processo MCP di lunga durata su decine di run: senza timeout,
           // un server bloccato o una rete impallata appende la chiamata per sempre e ferma tutto.
@@ -178,13 +179,17 @@ export function makeApi({
     },
     /**
      * Il codice di una versione. `code: null` col motivo quando l'utente non lo puo' vedere (nessun
-     * link) o il link non si apre: chi chiama prosegue senza la verifica.
+     * link) o il link non si apre: chi chiama prosegue senza la verifica. Il token serve alle
+     * strategie private (la firma da sola non basta), e va solo alla stessa origine della piattaforma.
      */
     async versionCode(versionId) {
       const v = (await req('GET', `/api/v1/versions/${versionId}`))?.data ?? {};
       const esito = (extra) => ({ id: versionId, version_number: v.version_number ?? null, code: null, ...extra });
       if (!v.code_url) return esito({ motivo: 'questo utente non può vedere il codice della strategia' });
-      const res = await inviaConRitento('GET', v.code_url, { firmato: true });
+      let stessaOrigine;
+      try { stessaOrigine = new URL(v.code_url).origin === new URL(base).origin; }
+      catch { return esito({ motivo: 'il link del codice sulla piattaforma non è valido' }); }
+      const res = await inviaConRitento('GET', v.code_url, { intero: true, senzaToken: !stessaOrigine });
       if (!res.ok) return esito({ motivo: `il codice sulla piattaforma non si apre (HTTP ${res.status})` });
       return esito({ code: await res.text() });
     },

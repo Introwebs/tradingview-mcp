@@ -244,20 +244,31 @@ test('bt_check_version: senza entity_id prende la sola strategia sul grafico, co
   await assert.rejects(controllaVersione({ version_id: 16 }, deps(pagina({ suGrafico: [] }))), /Nessuna strategia/);
 });
 
-test('versionCode: il link firmato non riceve il token; senza link o rifiutato → code null col motivo', async () => {
-  const chiamate = [];
-  const api = (code_url, status = 200) => makeApi({ base: 'https://a.test', token: 'T', fetchImpl: async (url, o) => {
-    chiamate.push([url, o.headers.Authorization ?? null]);
-    if (url.endsWith('/api/v1/versions/16')) return { ok: true, status: 200, json: async () => ({ data: { id: 16, version_number: '1.6.0', code_url } }) };
-    return { ok: status === 200, status, text: async () => V16 };
-  } });
-  const r = await api('https://a.test/codice?signature=x').versionCode(16);
-  assert.deepEqual([r.version_number, r.code], ['1.6.0', V16]);
-  assert.deepEqual(chiamate, [['https://a.test/api/v1/versions/16', 'Bearer T'], ['https://a.test/codice?signature=x', null]]);
-  const senza = await api(null).versionCode(16);
-  assert.equal(senza.code, null);
-  assert.ok(senza.motivo);
-  const negato = await api('https://a.test/codice', 403).versionCode(16);
-  assert.equal(negato.code, null);
-  assert.match(negato.motivo, /403/);
+test('versionCode: il token va solo alla stessa origine della piattaforma; senza codice → null col motivo', async () => {
+  const via = async (code_url, status = 200) => {
+    const scaricati = [];
+    const api = makeApi({ base: 'https://a.test', token: 'T', fetchImpl: async (url, o) => {
+      if (url === 'https://a.test/api/v1/versions/16') return { ok: true, status: 200, json: async () => ({ data: { id: 16, version_number: '1.6.0', code_url } }) };
+      scaricati.push([url, o.headers.Authorization ?? null, o.redirect ?? 'follow']);
+      return { ok: status === 200, status, text: async () => V16 };
+    } });
+    return { r: await api.versionCode(16), scaricati };
+  };
+  const stessa = await via('https://a.test/codice?signature=x');
+  assert.deepEqual([stessa.r.version_number, stessa.r.code], ['1.6.0', V16]);
+  assert.deepEqual(stessa.scaricati, [['https://a.test/codice?signature=x', 'Bearer T', 'follow']]);
+
+  // Altro host, altro schema, altra porta, un host che comincia allo stesso modo: mai il token.
+  for (const url of ['https://b.test/c', 'http://a.test/c', 'https://a.test:8443/c', 'https://a.test.evil.test/c', 'https://a.test@evil.test/c']) {
+    const { r, scaricati } = await via(url);
+    assert.deepEqual([r.code, scaricati], [V16, [[url, null, 'follow']]], url);
+  }
+  for (const url of [null, '/api/v1/versions/16/code', 'non un url']) {
+    const { r, scaricati } = await via(url);
+    assert.deepEqual([r.code, scaricati.length], [null, 0], String(url));
+    assert.ok(r.motivo, String(url));
+  }
+  const negato = await via('https://a.test/codice', 403);
+  assert.equal(negato.r.code, null);
+  assert.match(negato.r.motivo, /403/);
 });
